@@ -110,6 +110,8 @@ class TextNode extends Node {
 
 class ElementNode extends Node {
   tagName: string
+  /** null for the HTML namespace, matching the browser's Element.namespaceURI only for elements this fake document creates. */
+  namespaceURI: string | null
   attributes: { [key: string]: string } = {}
   firstChild: Node | null = null
   scrollTop: number = 0
@@ -126,9 +128,10 @@ class ElementNode extends Node {
     options: { capture?: boolean; passive?: boolean }
   }[] = []
 
-  constructor(tagName: string) {
+  constructor(tagName: string, namespaceURI: string | null = null) {
     super()
     this.tagName = tagName
+    this.namespaceURI = namespaceURI
   }
   removeAttribute(name: string): void {
     delete this.attributes[name]
@@ -477,7 +480,22 @@ class Document {
   }
 
   createElement(tag: string): ElementNode {
+    // A browser rejects a tag name containing '/' with InvalidCharacterError.
+    // Reproducing that is the point: without it this fake document happily
+    // builds <svg/circle> elements and hides the very bug this guards.
+    // Narrower than the XML Name production a browser accepts, but wide enough
+    // for HTML and custom-element names -- it only needs to catch separators
+    // like '/' and ':' that can't appear in a tag name.
+    if (!/^[A-Za-z][A-Za-z0-9._-]*$/.test(tag)) {
+      throw new Error(
+        `InvalidCharacterError: the tag name provided ('${tag}') is not a valid name`,
+      )
+    }
     return new ElementNode(tag)
+  }
+
+  createElementNS(namespace: string, tag: string): ElementNode {
+    return new ElementNode(tag, namespace)
   }
 
   addEventListener(
@@ -573,7 +591,12 @@ function serializeElement(elem: ElementNode): DomElement {
     }
     child = child.nextSibling
   }
-  return { tag: elem.tagName, attrs, childNodes }
+  return {
+    tag: elem.tagName,
+    namespaceURI: elem.namespaceURI,
+    attrs,
+    childNodes,
+  }
 }
 
 function serializeDom(doc: Document): TestableDom {

@@ -176,6 +176,34 @@ export function internalTextNode(
   }
 }
 
+const SVG_NAMESPACE = 'http://www.w3.org/2000/svg'
+
+/** Tag prefix the SVG builders in dom/index.ts carry, e.g. 'svg/circle'. */
+const SVG_TAG_PREFIX = 'svg/'
+
+/**
+ * Creates the real element for a vnode tag.
+ *
+ * SVG tags arrive namespaced ('svg/circle') and must be created with
+ * createElementNS: the '/' is not a legal character in an HTML tag name, so
+ * createElement would throw InvalidCharacterError, and even a legal name would
+ * produce an HTMLUnknownElement that the browser never renders as SVG.
+ *
+ * The prefix is the whole namespace signal -- every SVG builder carries it, so
+ * there is nothing to inherit from an ancestor, and dom.svgElement(tag) covers
+ * the tags with no builder. That also makes foreignObject work for free: its
+ * HTML children carry no prefix, which is exactly the namespace they want.
+ *
+ * The cost of the choice is that dom.element('g') inside an <svg> silently
+ * lands in the HTML namespace. Catching that would mean threading the
+ * namespace through convertNodeToInternalNode and the diffing paths in cmpmgr.
+ */
+function createRealElement(document: RealDocument, tag: string): RealElement {
+  return tag.startsWith(SVG_TAG_PREFIX)
+    ? document.createElementNS(SVG_NAMESPACE, tag.slice(SVG_TAG_PREFIX.length))
+    : document.createElement(tag)
+}
+
 export function internalElementNode(
   document: RealDocument,
   tag: string,
@@ -184,7 +212,9 @@ export function internalElementNode(
   eventListeners: readonly EventListener<unknown, unknown>[],
   props: readonly Prop[] = [],
 ): InternalElementNode {
-  const realNode = document.createElement(tag)
+  // `tag` keeps its 'svg/' prefix on the internal node -- cmpmgr diffs it
+  // against the vnode's tag, which is prefixed too.
+  const realNode = createRealElement(document, tag)
   attrs.forEach(a => {
     realNode.setAttribute(a.name, a.value ? a.value : '')
   })

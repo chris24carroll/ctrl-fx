@@ -284,6 +284,7 @@ export type RealDocument = {
   getElementById(id: string): RealElement | null
   querySelector(selector: string): RealElement | null
   createElement(tag: string): RealElement
+  createElementNS(namespace: string, tag: string): RealElement
   readonly visibilityState: 'visible' | 'hidden'
   addEventListener(
     type: string,

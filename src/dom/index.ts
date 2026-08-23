@@ -10,8 +10,10 @@ export type {
   Textarea, Tfoot, Th, Thead, Time, Tr, U, Ul, VoidElement,
 } from './elems'
 export type {
-  Circle, Ellipse, Image, Line, Path, Polygon, Polyline, Rect, Svg,
-  SvgGraphicElement, Use,
+  Circle, ClipPath, Defs, Desc, Ellipse, G, Image, Line, LinearGradient,
+  Marker, Mask, Path, Pattern, Polygon, Polyline, RadialGradient, Rect, Stop,
+  Svg, SvgContainerElement, SvgContent, SvgGradientElement, SvgGraphicElement,
+  SvgSymbol, SvgText, SvgTextContent, SvgTitle, TextPath, Tspan, Use,
 } from './svg'
 export {
   preventDefault,
@@ -123,15 +125,32 @@ import {
 import type { NodeId } from './nodeid'
 import type {
   Circle,
+  ClipPath,
+  Defs,
+  Desc,
   Ellipse,
+  G,
   Image,
   Line,
+  LinearGradient,
+  Marker,
+  Mask,
   Path,
+  Pattern,
   Polygon,
   Polyline,
+  RadialGradient,
   Rect,
+  Stop,
   Svg,
+  SvgContent,
   SvgGraphicElement,
+  SvgSymbol,
+  SvgText,
+  SvgTextContent,
+  SvgTitle,
+  TextPath,
+  Tspan,
   Use,
 } from './svg'
 import {
@@ -552,7 +571,7 @@ export function makeDom<State, Event>() {
     svg: makeNonVoidElement<
       State,
       Event,
-      SvgGraphicElement<State, Event>,
+      SvgContent<State, Event>,
       Svg<State, Event>
     >('svg/svg'),
     circle: makeVoidElement<State, Event, Circle<State, Event>>('svg/circle'),
@@ -570,6 +589,86 @@ export function makeDom<State, Event>() {
     path: makeVoidElement<State, Event, Path<State, Event>>('svg/path'),
     rect: makeVoidElement<State, Event, Rect<State, Event>>('svg/rect'),
     use: makeVoidElement<State, Event, Use<State, Event>>('svg/use'),
+    stop: makeVoidElement<State, Event, Stop<State, Event>>('svg/stop'),
+
+    g: makeNonVoidElement<
+      State,
+      Event,
+      SvgContent<State, Event>,
+      G<State, Event>
+    >('svg/g'),
+    defs: makeNonVoidElement<
+      State,
+      Event,
+      SvgContent<State, Event>,
+      Defs<State, Event>
+    >('svg/defs'),
+    symbol: makeNonVoidElement<
+      State,
+      Event,
+      SvgContent<State, Event>,
+      SvgSymbol<State, Event>
+    >('svg/symbol'),
+    marker: makeNonVoidElement<
+      State,
+      Event,
+      SvgContent<State, Event>,
+      Marker<State, Event>
+    >('svg/marker'),
+    clipPath: makeNonVoidElement<
+      State,
+      Event,
+      SvgContent<State, Event>,
+      ClipPath<State, Event>
+    >('svg/clipPath'),
+    mask: makeNonVoidElement<
+      State,
+      Event,
+      SvgContent<State, Event>,
+      Mask<State, Event>
+    >('svg/mask'),
+    pattern: makeNonVoidElement<
+      State,
+      Event,
+      SvgContent<State, Event>,
+      Pattern<State, Event>
+    >('svg/pattern'),
+    linearGradient: makeNonVoidElement<
+      State,
+      Event,
+      Stop<State, Event>,
+      LinearGradient<State, Event>
+    >('svg/linearGradient'),
+    radialGradient: makeNonVoidElement<
+      State,
+      Event,
+      Stop<State, Event>,
+      RadialGradient<State, Event>
+    >('svg/radialGradient'),
+    text: makeNonVoidElement<
+      State,
+      Event,
+      SvgTextContent<State, Event>,
+      SvgText<State, Event>
+    >('svg/text'),
+    tspan: makeNonVoidElement<
+      State,
+      Event,
+      SvgTextContent<State, Event>,
+      Tspan<State, Event>
+    >('svg/tspan'),
+    textPath: makeNonVoidElement<
+      State,
+      Event,
+      SvgTextContent<State, Event>,
+      TextPath<State, Event>
+    >('svg/textPath'),
+    title: makeNonVoidElement<State, Event, string, SvgTitle<State, Event>>(
+      'svg/title',
+    ),
+    desc: makeNonVoidElement<State, Event, string, Desc<State, Event>>(
+      'svg/desc',
+    ),
 
     element: (tag: string) =>
       makeNonVoidElement<
@@ -578,6 +677,28 @@ export function makeDom<State, Event>() {
         FlowContent<State, Event>,
         NonVoidElement<State, Event, string, FlowContent<State, Event>>
       >(tag) as unknown as (
+        ...attrs: readonly (readonly [string, string] | NodeId)[]
+      ) => (
+        ...children: readonly FlowContent<State, Event>[]
+      ) => CustomElement<State, Event>,
+
+    /**
+     * `element` for the SVG namespace: the tag is prefixed so the renderer
+     * builds it with createElementNS. Use it for what has no typed builder --
+     * filter primitives (`feGaussianBlur` and friends), `animate`, and
+     * `foreignObject`, whose HTML children correctly go back to the HTML
+     * namespace because their tags carry no prefix.
+     *
+     * Plain `element('g')` inside an `svg` will not work: an unprefixed tag
+     * lands in the HTML namespace and the browser renders nothing.
+     */
+    svgElement: (tag: string) =>
+      makeNonVoidElement<
+        State,
+        Event,
+        FlowContent<State, Event>,
+        NonVoidElement<State, Event, string, FlowContent<State, Event>>
+      >(`svg/${tag}`) as unknown as (
         ...attrs: readonly (readonly [string, string] | NodeId)[]
       ) => (
         ...children: readonly FlowContent<State, Event>[]
@@ -608,10 +729,16 @@ export function makeDom<State, Event>() {
     button__: (...attrs: AttrArg[]) => functions.button(...attrs)(),
     cite_: functions.cite(),
     cite__: (...attrs: AttrArg[]) => functions.cite(...attrs)(),
+    clipPath_: functions.clipPath(),
+    clipPath__: (...attrs: AttrArg[]) => functions.clipPath(...attrs)(),
     code_: functions.code(),
     code__: (...attrs: AttrArg[]) => functions.code(...attrs)(),
     dd_: functions.dd(),
     dd__: (...attrs: AttrArg[]) => functions.dd(...attrs)(),
+    defs_: functions.defs(),
+    defs__: (...attrs: AttrArg[]) => functions.defs(...attrs)(),
+    desc_: functions.desc(),
+    desc__: (...attrs: AttrArg[]) => functions.desc(...attrs)(),
     details_: functions.details(),
     details__: (...attrs: AttrArg[]) => functions.details(...attrs)(),
     div_: functions.div(),
@@ -632,6 +759,8 @@ export function makeDom<State, Event>() {
     footer__: (...attrs: AttrArg[]) => functions.footer(...attrs)(),
     form_: functions.form(),
     form__: (...attrs: AttrArg[]) => functions.form(...attrs)(),
+    g_: functions.g(),
+    g__: (...attrs: AttrArg[]) => functions.g(...attrs)(),
     h1_: functions.h1(),
     h1__: (...attrs: AttrArg[]) => functions.h1(...attrs)(),
     h2_: functions.h2(),
@@ -654,10 +783,17 @@ export function makeDom<State, Event>() {
     label__: (...attrs: AttrArg[]) => functions.label(...attrs)(),
     li_: functions.li(),
     li__: (...attrs: AttrArg[]) => functions.li(...attrs)(),
+    linearGradient_: functions.linearGradient(),
+    linearGradient__: (...attrs: AttrArg[]) =>
+      functions.linearGradient(...attrs)(),
     main_: functions.main(),
     main__: (...attrs: AttrArg[]) => functions.main(...attrs)(),
     mark_: functions.mark(),
     mark__: (...attrs: AttrArg[]) => functions.mark(...attrs)(),
+    marker_: functions.marker(),
+    marker__: (...attrs: AttrArg[]) => functions.marker(...attrs)(),
+    mask_: functions.mask(),
+    mask__: (...attrs: AttrArg[]) => functions.mask(...attrs)(),
     nav_: functions.nav(),
     nav__: (...attrs: AttrArg[]) => functions.nav(...attrs)(),
     ol_: functions.ol(),
@@ -666,10 +802,15 @@ export function makeDom<State, Event>() {
     option__: (...attrs: AttrArg[]) => functions.option(...attrs)(),
     p_: functions.p(),
     p__: (...attrs: AttrArg[]) => functions.p(...attrs)(),
+    pattern_: functions.pattern(),
+    pattern__: (...attrs: AttrArg[]) => functions.pattern(...attrs)(),
     pre_: functions.pre(),
     pre__: (...attrs: AttrArg[]) => functions.pre(...attrs)(),
     q_: functions.q(),
     q__: (...attrs: AttrArg[]) => functions.q(...attrs)(),
+    radialGradient_: functions.radialGradient(),
+    radialGradient__: (...attrs: AttrArg[]) =>
+      functions.radialGradient(...attrs)(),
     s_: functions.s(),
     s__: (...attrs: AttrArg[]) => functions.s(...attrs)(),
     section_: functions.section(),
@@ -690,12 +831,18 @@ export function makeDom<State, Event>() {
     sup__: (...attrs: AttrArg[]) => functions.sup(...attrs)(),
     svg_: functions.svg(),
     svg__: (...attrs: AttrArg[]) => functions.svg(...attrs)(),
+    symbol_: functions.symbol(),
+    symbol__: (...attrs: AttrArg[]) => functions.symbol(...attrs)(),
     table_: functions.table(),
     table__: (...attrs: AttrArg[]) => functions.table(...attrs)(),
     tbody_: functions.tbody(),
     tbody__: (...attrs: AttrArg[]) => functions.tbody(...attrs)(),
     td_: functions.td(),
     td__: (...attrs: AttrArg[]) => functions.td(...attrs)(),
+    text_: functions.text(),
+    text__: (...attrs: AttrArg[]) => functions.text(...attrs)(),
+    textPath_: functions.textPath(),
+    textPath__: (...attrs: AttrArg[]) => functions.textPath(...attrs)(),
     textarea_: functions.textarea(),
     textarea__: (...attrs: AttrArg[]) => functions.textarea(...attrs)(),
     tfoot_: functions.tfoot(),
@@ -706,8 +853,12 @@ export function makeDom<State, Event>() {
     thead__: (...attrs: AttrArg[]) => functions.thead(...attrs)(),
     time_: functions.time(),
     time__: (...attrs: AttrArg[]) => functions.time(...attrs)(),
+    title_: functions.title(),
+    title__: (...attrs: AttrArg[]) => functions.title(...attrs)(),
     tr_: functions.tr(),
     tr__: (...attrs: AttrArg[]) => functions.tr(...attrs)(),
+    tspan_: functions.tspan(),
+    tspan__: (...attrs: AttrArg[]) => functions.tspan(...attrs)(),
     u_: functions.u(),
     u__: (...attrs: AttrArg[]) => functions.u(...attrs)(),
     ul_: functions.ul(),
@@ -773,6 +924,7 @@ export function foldNode<State, Event, A>(
         case 'svg/path':
         case 'svg/rect':
         case 'svg/use':
+        case 'svg/stop':
           return cases.onVoidElement(node)
         default:
           // CustomElement (tag: string) prevents discriminated narrowing here;
