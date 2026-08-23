@@ -29,6 +29,15 @@ export {
   type EventListenerResult,
 } from './events'
 export { nodeId, type NodeId } from './nodeid'
+export {
+  makeSwipes,
+  onSwipe,
+  DEFAULT_SWIPE_DISTANCE_THRESHOLD,
+  DEFAULT_SWIPE_EDGE_INSET,
+  type SwipeActions,
+  type SwipeDirection,
+  type SwipeState,
+} from './swipe'
 import {
   component,
   componentElem,
