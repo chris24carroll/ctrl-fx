@@ -1,24 +1,24 @@
 import { describe, expect, it } from 'vitest'
-import { makeDom } from './index'
-import { testApplication, type DomElement, type DomNode } from '../testing'
+import { makeDom } from './dom'
+import { testApplication, type DomElement, type DomNode } from './testing'
+import { makeSvgDom, SVG_NAMESPACE } from './svg'
 
 /**
- * SVG builders tag their vnodes 'svg/circle', 'svg/svg' and so on, and the
- * commit phase has to turn that into createElementNS(SVG, 'circle'). Passing
- * the raw tag to createElement throws InvalidCharacterError in a browser --
- * '/' is not legal in a tag name -- which left every SVG subtree unrendered
+ * Every SVG element has to reach the DOM through createElementNS: createElement
+ * would produce an HTMLUnknownElement the browser never renders as SVG, and it
+ * lowercases the tag, which breaks `linearGradient` and friends
  * (github.com/chris24carroll/ctrl-fx/issues/1).
  *
- * The fake document in internal/testing.ts now rejects invalid tag names for
- * the same reason, so a regression here fails loudly rather than quietly
- * building an <svg/circle> element that no browser would accept.
+ * This package gets that from ctrl-fx's `namespace` element option -- it has no
+ * privileged access to the renderer, so these tests double as proof that the
+ * public extension surface is enough to build a real element library on.
  */
 
-const SVG = 'http://www.w3.org/2000/svg'
+const SVG = SVG_NAMESPACE
+
+const { div_, p_ } = makeDom<null, never>()
 
 const {
-  div_,
-  p_,
   svg,
   svg_,
   circle,
@@ -47,7 +47,7 @@ const {
   title_,
   desc_,
   svgElement,
-} = makeDom<null, never>()
+} = makeSvgDom<null, never>()
 
 function flatten(node: DomNode, out: DomElement[] = []): DomElement[] {
   if (typeof node === 'string') return out

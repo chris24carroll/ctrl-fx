@@ -16,6 +16,7 @@ import {
   detach,
   internalElementNode,
   internalTextNode,
+  realNodesFor,
   rootNode,
   updateAttrs,
   updateProps,
@@ -434,6 +435,21 @@ export class ComponentManager {
   ): void {
     detach(oldNode);
 
+    // `detach` takes the real node out for an element or text node, but a
+    // component or view has none of its own -- so its descendants' real nodes
+    // are still in the document, and nothing below removes them. Left alone,
+    // a conditionally rendered view or component disappears from the vdom and
+    // stays on screen; swap one for different content in the same slot and you
+    // see both.
+    //
+    // Deliberately here rather than in `detach`, which is also how a view or
+    // component gets picked up in order to be re-attached somewhere else (see
+    // convertNodeToInternalNode). Tearing its DOM out on that path would be
+    // wasted work at best.
+    if (oldNode._type === "ComponentNode" || oldNode._type === "ViewNode") {
+      realNodesFor(oldNode).forEach((realNode) => realNode.remove());
+    }
+
     // TODO: event listeners
 
     // eslint-disable-next-line @typescript-eslint/no-this-alias
@@ -519,7 +535,8 @@ export class ComponentManager {
       onVoidElement(elem) {
         if (
           oldNode._type !== "InternalElementNode" ||
-          oldNode.tag !== elem.tag
+          oldNode.tag !== elem.tag ||
+          oldNode.namespace !== elem.namespace
         ) {
           removeOldAndAddNew();
           return;
@@ -539,7 +556,8 @@ export class ComponentManager {
       onNonVoidElement(elem) {
         if (
           oldNode._type !== "InternalElementNode" ||
-          oldNode.tag !== elem.tag
+          oldNode.tag !== elem.tag ||
+          oldNode.namespace !== elem.namespace
         ) {
           removeOldAndAddNew();
           return;
@@ -652,6 +670,7 @@ export class ComponentManager {
         const internalElem = internalElementNode(
           that.document,
           elem.tag,
+          elem.namespace,
           elem.nodeId,
           elem.attrs,
           elem.eventListeners,
@@ -669,6 +688,7 @@ export class ComponentManager {
         const internalElement = internalElementNode(
           that.document,
           elem.tag,
+          elem.namespace,
           elem.nodeId,
           elem.attrs,
           elem.eventListeners,
@@ -889,7 +909,13 @@ function getNodesRelationship(
           return "unrelated";
         }
 
-        return oldNode.tag === newNode.tag ? "comparable" : "unrelated";
+        // The namespace is part of an element's identity: patching an HTML
+        // <title> into an SVG one would leave the wrong element in the tree
+        // wearing the right attributes.
+        return oldNode.tag === newNode.tag &&
+          oldNode.namespace === newNode.namespace
+          ? "comparable"
+          : "unrelated";
       } else {
         return "unrelated";
       }

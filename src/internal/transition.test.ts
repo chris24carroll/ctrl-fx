@@ -270,13 +270,9 @@ describe('updateStateWithViewTransition: re-entrancy', () => {
     advanceTime(100)
 
     expect(() => win.document.flushViewTransitions()).not.toThrow()
-    // The root's update lands, and the dead child is not re-rendered -- its
-    // tick stays 0 rather than becoming 1. The child's stale span is still in
-    // the DOM because removing a component subtree currently leaves its real
-    // nodes attached (vdom.ts's detach breaks for ComponentNode/ViewNode); a
-    // pre-existing leak unrelated to the commit seam. Expect 'B' here once
-    // that is fixed.
-    expect(bodyText(win)).toBe('Btick:0')
+    // The root's update lands and the child is gone -- both removed from the
+    // vdom and taken out of the document. See removal.test.ts.
+    expect(bodyText(win)).toBe('B')
   })
 
   it('recovers from a commit that throws inside the callback', () => {

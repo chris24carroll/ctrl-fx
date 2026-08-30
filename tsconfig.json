@@ -9,6 +9,7 @@
       "ctrl-fx/dom": ["./src/dom/index.ts"],
       "ctrl-fx/effects": ["./src/effects.ts"],
       "ctrl-fx/router": ["./src/router.ts"],
+      "ctrl-fx/svg": ["./src/svg.ts"],
       "ctrl-fx/testing": ["./src/testing.ts"],
       "ctrl-fx/webcomponent": ["./src/webcomponent.ts"]
     },

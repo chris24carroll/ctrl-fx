@@ -1,7 +1,12 @@
-import type { FlowContent, PhrasingContent } from '.'
+import type { AnyCustomElement, FlowContent, PhrasingContent } from '.'
 import { type Effect } from '../effects'
 import { applySupport, type SupportsApply } from '../utils/apply'
-import { type Attr, type Prop, normalizeAttrArgs, type AttrOrNodeIdArgs } from './attrs'
+import {
+  type Attr,
+  type Prop,
+  normalizeAttrArgs,
+  type AttrOrNodeIdArgs,
+} from './attrs'
 import {
   eventSupport,
   type ChangeData,
@@ -17,7 +22,6 @@ import {
 } from './events'
 
 import { findNodeId, type NodeId } from './nodeid'
-import { type Svg, type SvgGraphicElement } from './svg'
 
 /**
  * Base interface for all virtual DOM elements. Provides typed event handler methods that
@@ -26,6 +30,14 @@ import { type Svg, type SvgGraphicElement } from './svg'
 export interface BaseElement<State, Event, Tag> extends SupportsApply {
   readonly _type: 'Element'
   readonly tag: Tag
+  /**
+   * XML namespace URI to create this element in. Absent means HTML, which is
+   * why nothing built by the plain builders carries it. The renderer reads it
+   * to choose `createElementNS` over `createElement`, and the differ compares
+   * it alongside the tag -- two elements with the same tag in different
+   * namespaces are unrelated, not reusable.
+   */
+  readonly namespace?: string
   readonly nodeId?: NodeId
   readonly attrs: readonly Attr[]
   readonly props: readonly Prop[]
@@ -161,9 +173,7 @@ export interface NonVoidElement<
   readonly children: readonly Children[]
 }
 
-export type ButtonContent<State, Event> =
-  | PhrasingContent<State, Event>
-  | Svg<State, Event>
+export type ButtonContent<State, Event> = PhrasingContent<State, Event>
 
 export type Button<State, Event> = NonVoidElement<
   State,
@@ -241,7 +251,7 @@ export type Ol<State, Event> = NonVoidElement<
   State,
   Event,
   'ol',
-  Li<State, Event>
+  Li<State, Event> | AnyCustomElement<State, Event>
 >
 export type P<State, Event> = NonVoidElement<
   State,
@@ -253,7 +263,7 @@ export type Ul<State, Event> = NonVoidElement<
   State,
   Event,
   'ul',
-  Li<State, Event>
+  Li<State, Event> | AnyCustomElement<State, Event>
 >
 
 export type Address<State, Event> = NonVoidElement<
@@ -302,7 +312,7 @@ export type Dl<State, Event> = NonVoidElement<
   State,
   Event,
   'dl',
-  Dt<State, Event> | Dd<State, Event>
+  Dt<State, Event> | Dd<State, Event> | AnyCustomElement<State, Event>
 >
 export type Fieldset<State, Event> = NonVoidElement<
   State,
@@ -369,25 +379,25 @@ export type Tr<State, Event> = NonVoidElement<
   State,
   Event,
   'tr',
-  Th<State, Event> | Td<State, Event>
+  Th<State, Event> | Td<State, Event> | AnyCustomElement<State, Event>
 >
 export type Tbody<State, Event> = NonVoidElement<
   State,
   Event,
   'tbody',
-  Tr<State, Event>
+  Tr<State, Event> | AnyCustomElement<State, Event>
 >
 export type Tfoot<State, Event> = NonVoidElement<
   State,
   Event,
   'tfoot',
-  Tr<State, Event>
+  Tr<State, Event> | AnyCustomElement<State, Event>
 >
 export type Thead<State, Event> = NonVoidElement<
   State,
   Event,
   'thead',
-  Tr<State, Event>
+  Tr<State, Event> | AnyCustomElement<State, Event>
 >
 export type Table<State, Event> = NonVoidElement<
   State,
@@ -397,6 +407,7 @@ export type Table<State, Event> = NonVoidElement<
   | Tbody<State, Event>
   | Tfoot<State, Event>
   | Tr<State, Event>
+  | AnyCustomElement<State, Event>
 >
 
 export type BlockElement<State, Event> =
@@ -531,7 +542,7 @@ export type Select<State, Event> = NonVoidElement<
   State,
   Event,
   'select',
-  Option<State, Event>
+  Option<State, Event> | AnyCustomElement<State, Event>
 >
 export type Small<State, Event> = NonVoidElement<
   State,
@@ -613,10 +624,6 @@ export type InlineElement<State, Event> =
 export type Element<State, Event> =
   | BlockElement<State, Event>
   | InlineElement<State, Event>
-  | ReplacedElement<State, Event>
-  | SvgGraphicElement<State, Event>
-
-export type ReplacedElement<State, Event> = Svg<State, Event>
 
 //| View<State, any, Event>
 //| View<State, never, Event>
@@ -633,6 +640,20 @@ function propSupport<Elem extends { props: readonly Prop[] }>() {
   }
 }
 
+/** Options shared by both element factories. */
+export type ElementOptions = {
+  /** XML namespace URI, e.g. 'http://www.w3.org/2000/svg'. Omit for HTML. */
+  readonly namespace?: string
+  /**
+   * Mark this element as third-party, which is what lets it sit in content
+   * models that otherwise only accept their own children. Set by `element()`,
+   * `voidElement()` and extension packages; never by the built-in builders,
+   * since a built-in that carried the brand would make every union that
+   * admits `CustomElement` accept every element. See `CustomElement`.
+   */
+  readonly custom?: true
+}
+
 export function makeNonVoidElement<
   State,
   Event,
@@ -640,12 +661,15 @@ export function makeNonVoidElement<
   Elem extends NonVoidElement<State, Event, Elem['tag'], Children>,
 >(
   tag: Elem['tag'],
+  options?: ElementOptions,
 ): (...attrs: AttrOrNodeIdArgs) => (...children: readonly Children[]) => Elem {
   return (...attrs: AttrOrNodeIdArgs) => {
     return (...children: readonly Children[]) => {
       return {
         _type: 'Element',
         tag,
+        namespace: options?.namespace,
+        custom: options?.custom,
         nodeId: findNodeId(attrs),
         attrs: normalizeAttrArgs(attrs),
         props: [],
@@ -663,11 +687,16 @@ export function makeVoidElement<
   State,
   Event,
   Elem extends VoidElement<State, Event, string>,
->(tag: Elem['tag']): (...attrs: AttrOrNodeIdArgs) => Elem {
+>(
+  tag: Elem['tag'],
+  options?: ElementOptions,
+): (...attrs: AttrOrNodeIdArgs) => Elem {
   return (...attrs: AttrOrNodeIdArgs) => {
     return {
       _type: 'Element',
       tag,
+      namespace: options?.namespace,
+      custom: options?.custom,
       nodeId: findNodeId(attrs),
       attrs: normalizeAttrArgs(attrs),
       props: [],

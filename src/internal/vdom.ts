@@ -60,6 +60,8 @@ export type InternalTextNode = {
 export type InternalElementNode = {
   readonly _type: 'InternalElementNode'
   tag: string
+  /** Mirrors the vnode's namespace so the differ can compare the pair. */
+  namespace?: string
   nodeId?: NodeId
   attrs: readonly Attr[]
   props: readonly Prop[]
@@ -184,45 +186,37 @@ export function internalTextNode(
   }
 }
 
-const SVG_NAMESPACE = 'http://www.w3.org/2000/svg'
-
-/** Tag prefix the SVG builders in dom/index.ts carry, e.g. 'svg/circle'. */
-const SVG_TAG_PREFIX = 'svg/'
-
 /**
- * Creates the real element for a vnode tag.
+ * Creates the real element for a vnode.
  *
- * SVG tags arrive namespaced ('svg/circle') and must be created with
- * createElementNS: the '/' is not a legal character in an HTML tag name, so
- * createElement would throw InvalidCharacterError, and even a legal name would
- * produce an HTMLUnknownElement that the browser never renders as SVG.
+ * A namespaced element must be created with createElementNS -- createElement
+ * would produce an HTMLUnknownElement that the browser never renders as, say,
+ * SVG, and it lowercases the tag, which breaks names like `linearGradient`.
  *
- * The prefix is the whole namespace signal -- every SVG builder carries it, so
- * there is nothing to inherit from an ancestor, and dom.svgElement(tag) covers
- * the tags with no builder. That also makes foreignObject work for free: its
- * HTML children carry no prefix, which is exactly the namespace they want.
- *
- * The cost of the choice is that dom.element('g') inside an <svg> silently
- * lands in the HTML namespace. Catching that would mean threading the
- * namespace through convertNodeToInternalNode and the diffing paths in cmpmgr.
+ * The namespace is carried per element rather than inherited from an ancestor,
+ * which is what makes `foreignObject` work for free: its HTML children carry
+ * no namespace of their own, and that is exactly the one they want.
  */
-function createRealElement(document: RealDocument, tag: string): RealElement {
-  return tag.startsWith(SVG_TAG_PREFIX)
-    ? document.createElementNS(SVG_NAMESPACE, tag.slice(SVG_TAG_PREFIX.length))
+function createRealElement(
+  document: RealDocument,
+  tag: string,
+  namespace: string | undefined,
+): RealElement {
+  return namespace
+    ? document.createElementNS(namespace, tag)
     : document.createElement(tag)
 }
 
 export function internalElementNode(
   document: RealDocument,
   tag: string,
+  namespace: string | undefined,
   nodeId: NodeId | undefined,
   attrs: readonly Attr[],
   eventListeners: readonly EventListener<unknown, unknown>[],
   props: readonly Prop[] = [],
 ): InternalElementNode {
-  // `tag` keeps its 'svg/' prefix on the internal node -- cmpmgr diffs it
-  // against the vnode's tag, which is prefixed too.
-  const realNode = createRealElement(document, tag)
+  const realNode = createRealElement(document, tag, namespace)
   attrs.forEach(a => {
     realNode.setAttribute(a.name, a.value ? a.value : '')
   })
@@ -233,6 +227,7 @@ export function internalElementNode(
   return {
     _type: 'InternalElementNode',
     tag,
+    namespace,
     nodeId,
     attrs,
     props,
@@ -442,7 +437,12 @@ function addNewChild(
   }
 }
 
-function realNodesFor(node: InternalNode): readonly RealNode[] {
+/**
+ * Every real node a vdom node puts in the document. An element or text node is
+ * one; a component or view is none of its own, so it is however many its
+ * descendants contribute.
+ */
+export function realNodesFor(node: InternalNode): readonly RealNode[] {
   switch (node._type) {
     case 'InternalElementNode':
     case 'InternalTextNode': {

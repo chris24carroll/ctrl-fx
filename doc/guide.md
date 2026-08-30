@@ -391,6 +391,66 @@ describe('shows alert', () => {
 
 ---
 
+### Defining your own elements
+
+`makeDom` returns builders for HTML. Anything else -- a custom element, a tag
+from another namespace -- you build yourself:
+
+```typescript
+const { element, voidElement } = makeDom<State, never>()
+
+const card = element('my-card')
+const spacer = voidElement('my-spacer')
+const blur = element('feGaussianBlur', { namespace: 'http://www.w3.org/2000/svg' })
+
+card(['variant', 'wide'])(spacer(), 'hello')
+```
+
+Two things are worth knowing.
+
+**Void-ness is structural.** `voidElement` is not a convenience -- it is how the
+renderer learns the element has no children. Declaring a childless element with
+`element` leaves the commit phase looking for children that never arrive.
+
+**`namespace` decides how the element is created.** With one, the renderer uses
+`createElementNS`, which both places the element in that namespace and
+preserves the case of names like `linearGradient`; without, `createElement`.
+The namespace is per element rather than inherited, which is what makes
+`foreignObject` work: its HTML children carry none of their own, and that is
+exactly the one they want. It is also part of an element's identity — change it
+between renders and the node is rebuilt rather than patched.
+
+Elements from these factories are branded `CustomElement`, which is what lets
+them sit in content models that otherwise accept only their own children:
+
+```typescript
+ul_(li_('a real li'), card()())     // fine
+span_(card()())                     // fine
+ul_(div_('nope'))                   // still an error
+```
+
+That brand is the reason built-in builders don't carry it. `CustomElement` is
+structurally `NonVoidElement<State, Event, string, any>`, which every built-in
+element satisfies — so without the brand, admitting it into `ul` would not widen
+`ul`, it would make `ul` accept everything.
+
+SVG ships this way itself. `ctrl-fx/svg` is a separate entry point rather than
+part of `ctrl-fx/dom`, and it is built on nothing but the factories above:
+
+```typescript
+import { makeSvgDom } from 'ctrl-fx/svg'
+
+const { svg, circle } = makeSvgDom<State, never>()
+
+button_('Save', svg(['width', '16'])(circle(['r', '8'])))
+```
+
+If you want a worked example of an element library, that is one — an eslint
+rule keeps it honest by forbidding it to import anything ctrl-fx doesn't
+publish.
+
+---
+
 ### Web Components
 
 Ctrl-fx attempts to integrate nicely with web components. It can consume third

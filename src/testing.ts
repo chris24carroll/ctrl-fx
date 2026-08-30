@@ -327,9 +327,9 @@ export type { NonEmptyArray }
 export type DomElement = {
   readonly tag: string
   /**
-   * 'http://www.w3.org/2000/svg' for elements built by the SVG builders
-   * (dom.svg, dom.circle, ...), null for everything else. `tag` is the local
-   * name, so an SVG circle is `{ tag: 'circle', namespaceURI: '...svg' }`.
+   * The namespace the element was created in, or null for HTML -- which is
+   * everything unless a builder passed one. `tag` is the local name, so an
+   * SVG circle is `{ tag: 'circle', namespaceURI: 'http://www.w3.org/2000/svg' }`.
    */
   readonly namespaceURI: string | null
   readonly attrs: readonly Attr[]

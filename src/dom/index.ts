@@ -1,20 +1,87 @@
 import type { AttrArg } from './attrs'
-export { attr, cssVars, id, prop, typeAttr, type Attr, type Prop, type AttrArg, type AttrOrNodeIdArgs } from './attrs'
+export {
+  attr,
+  cssVars,
+  id,
+  prop,
+  typeAttr,
+  type Attr,
+  type Prop,
+  type AttrArg,
+  type AttrOrNodeIdArgs,
+} from './attrs'
 export type {
-  A, Abbr, Address, Article, Aside, B, BlockElement, Blockquote, Br,
-  Button, ButtonContent, Cite, Code, Dd, Details, Div, Dl, Dt, Element,
-  Em, Fieldset, Figcaption, Figure, Footer, Form, H1, H2, H3, H4, H5, H6,
-  Header, Hr, I, Img, InlineElement, Input, Kbd, Label, Li, Main, Mark,
-  Nav, NonVoidElement, Ol, Option, P, Pre, Q, ReplacedElement, S, Section,
-  Select, Small, Span, Strong, Sub, Summary, Sup, Table, Tbody, Td,
-  Textarea, Tfoot, Th, Thead, Time, Tr, U, Ul, VoidElement,
+  A,
+  Abbr,
+  Address,
+  Article,
+  Aside,
+  B,
+  BlockElement,
+  Blockquote,
+  Br,
+  Button,
+  ButtonContent,
+  Cite,
+  Code,
+  Dd,
+  Details,
+  Div,
+  Dl,
+  Dt,
+  Element,
+  Em,
+  Fieldset,
+  Figcaption,
+  Figure,
+  Footer,
+  Form,
+  H1,
+  H2,
+  H3,
+  H4,
+  H5,
+  H6,
+  Header,
+  Hr,
+  I,
+  Img,
+  InlineElement,
+  Input,
+  Kbd,
+  Label,
+  Li,
+  Main,
+  Mark,
+  Nav,
+  NonVoidElement,
+  Ol,
+  Option,
+  P,
+  Pre,
+  Q,
+  S,
+  Section,
+  Select,
+  Small,
+  Span,
+  Strong,
+  Sub,
+  Summary,
+  Sup,
+  Table,
+  Tbody,
+  Td,
+  Textarea,
+  Tfoot,
+  Th,
+  Thead,
+  Time,
+  Tr,
+  U,
+  Ul,
+  VoidElement,
 } from './elems'
-export type {
-  Circle, ClipPath, Defs, Desc, Ellipse, G, Image, Line, LinearGradient,
-  Marker, Mask, Path, Pattern, Polygon, Polyline, RadialGradient, Rect, Stop,
-  Svg, SvgContainerElement, SvgContent, SvgGradientElement, SvgGraphicElement,
-  SvgSymbol, SvgText, SvgTextContent, SvgTitle, TextPath, Tspan, Use,
-} from './svg'
 export {
   preventDefault,
   stopPropagation,
@@ -47,9 +114,15 @@ import {
   type ComponentElement,
 } from './components'
 export { component, type Component, type ComponentElement }
+export {
+  makeNonVoidElement,
+  makeVoidElement,
+  type ElementOptions,
+} from './elems'
 import {
   makeNonVoidElement,
   makeVoidElement,
+  type ElementOptions,
   type A,
   type Abbr,
   type Address,
@@ -99,7 +172,6 @@ import {
   type P,
   type Pre,
   type Q,
-  type ReplacedElement,
   type S,
   type Section,
   type Select,
@@ -123,36 +195,6 @@ import {
   type VoidElement,
 } from './elems'
 import type { NodeId } from './nodeid'
-import type {
-  Circle,
-  ClipPath,
-  Defs,
-  Desc,
-  Ellipse,
-  G,
-  Image,
-  Line,
-  LinearGradient,
-  Marker,
-  Mask,
-  Path,
-  Pattern,
-  Polygon,
-  Polyline,
-  RadialGradient,
-  Rect,
-  Stop,
-  Svg,
-  SvgContent,
-  SvgGraphicElement,
-  SvgSymbol,
-  SvgText,
-  SvgTextContent,
-  SvgTitle,
-  TextPath,
-  Tspan,
-  Use,
-} from './svg'
 import {
   _,
   fixedView,
@@ -163,24 +205,56 @@ import {
 } from './views'
 export type { NodeGroup, View }
 
-/** A non-void element with an arbitrary tag name, for custom or non-standard HTML elements. */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-export type CustomElement<State, Event> = NonVoidElement<State, Event, string, any>
+/**
+ * An element the framework doesn't know about -- built by `element()`, or by an
+ * extension package such as ctrl-fx-svg.
+ *
+ * The `custom` brand is load-bearing. Without it this type is
+ * `NonVoidElement<State, Event, string, any>`, which *every* built-in element
+ * structurally satisfies: `Div` has `tag: 'div'` (assignable to `string`) and
+ * `children: FlowContent[]` (assignable to `any[]`). A content model that
+ * admitted the unbranded type would not be widened by it, it would be
+ * dissolved -- `ul` would start accepting `div`, and so would everything else.
+ * The brand is what lets the content models below say "this position takes its
+ * own children, plus anything a third party declared" and mean it.
+ *
+ * Built-in builders never set it; the public factories always do.
+ */
+export interface CustomElement<State, Event>
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  extends NonVoidElement<State, Event, string, any> {
+  readonly custom: true
+}
+
+/** The childless counterpart of `CustomElement`. */
+export interface CustomVoidElement<State, Event> extends VoidElement<
+  State,
+  Event,
+  string
+> {
+  readonly custom: true
+}
+
+/** Either kind of third-party element. This is what the content models admit. */
+export type AnyCustomElement<State, Event> =
+  | CustomElement<State, Event>
+  | CustomVoidElement<State, Event>
 
 /** Union of all node types valid in block-level (flow) positions. */
 export type FlowContent<State, Event> =
   | PhrasingContent<State, Event>
   | BlockElement<State, Event>
-  | ReplacedElement<State, Event>
-  | SvgGraphicElement<State, Event>
   | string
   | View<State, unknown, Event>
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   | ComponentElement<any, any, any, any, any>
-  | CustomElement<State, Event>
+  | AnyCustomElement<State, Event>
 
 /** Union of inline elements and plain text nodes. */
-export type PhrasingContent<State, Event> = InlineElement<State, Event> | string
+export type PhrasingContent<State, Event> =
+  | InlineElement<State, Event>
+  | AnyCustomElement<State, Event>
+  | string
 
 /** Union of all virtual DOM node types: elements, text, views, and component instances. */
 export type Node<State, Event> =
@@ -189,12 +263,14 @@ export type Node<State, Event> =
   | View<State, unknown, Event>
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   | ComponentElement<any, any, any, any, any>
-  | CustomElement<State, Event>
+  | AnyCustomElement<State, Event>
 
 export type NonTextNode<State, Event> = Exclude<Node<State, Event>, string>
 
 /**
- * Factory that returns all HTML and SVG element builders with `State` and `Event` pre-applied.
+ * Factory that returns all HTML element builders with `State` and `Event`
+ * pre-applied. Other namespaces come from extension packages built on
+ * `element`/`voidElement` and the exported factories -- see ctrl-fx-svg.
  *
  * Each element comes in three forms:
  * - `div(...attrs)(...children)` — full curried form, accepts attributes then children
@@ -294,7 +370,7 @@ export function makeDom<State, Event>() {
     dl: makeNonVoidElement<
       State,
       Event,
-      Dt<State, Event> | Dd<State, Event>,
+      Dt<State, Event> | Dd<State, Event> | AnyCustomElement<State, Event>,
       Dl<State, Event>
     >('dl'),
     dt: makeNonVoidElement<
@@ -423,9 +499,12 @@ export function makeDom<State, Event>() {
       FlowContent<State, Event>,
       Nav<State, Event>
     >('nav'),
-    ol: makeNonVoidElement<State, Event, Li<State, Event>, Ol<State, Event>>(
-      'ol',
-    ),
+    ol: makeNonVoidElement<
+      State,
+      Event,
+      Li<State, Event> | AnyCustomElement<State, Event>,
+      Ol<State, Event>
+    >('ol'),
     option: makeNonVoidElement<State, Event, string, Option<State, Event>>(
       'option',
     ),
@@ -462,7 +541,7 @@ export function makeDom<State, Event>() {
     select: makeNonVoidElement<
       State,
       Event,
-      Option<State, Event>,
+      Option<State, Event> | AnyCustomElement<State, Event>,
       Select<State, Event>
     >('select'),
     small: makeNonVoidElement<
@@ -507,13 +586,14 @@ export function makeDom<State, Event>() {
       | Thead<State, Event>
       | Tbody<State, Event>
       | Tfoot<State, Event>
-      | Tr<State, Event>,
+      | Tr<State, Event>
+      | AnyCustomElement<State, Event>,
       Table<State, Event>
     >('table'),
     tbody: makeNonVoidElement<
       State,
       Event,
-      Tr<State, Event>,
+      Tr<State, Event> | AnyCustomElement<State, Event>,
       Tbody<State, Event>
     >('tbody'),
     td: makeNonVoidElement<
@@ -531,7 +611,7 @@ export function makeDom<State, Event>() {
     tfoot: makeNonVoidElement<
       State,
       Event,
-      Tr<State, Event>,
+      Tr<State, Event> | AnyCustomElement<State, Event>,
       Tfoot<State, Event>
     >('tfoot'),
     th: makeNonVoidElement<
@@ -543,7 +623,7 @@ export function makeDom<State, Event>() {
     thead: makeNonVoidElement<
       State,
       Event,
-      Tr<State, Event>,
+      Tr<State, Event> | AnyCustomElement<State, Event>,
       Thead<State, Event>
     >('thead'),
     time: makeNonVoidElement<
@@ -555,7 +635,7 @@ export function makeDom<State, Event>() {
     tr: makeNonVoidElement<
       State,
       Event,
-      Th<State, Event> | Td<State, Event>,
+      Th<State, Event> | Td<State, Event> | AnyCustomElement<State, Event>,
       Tr<State, Event>
     >('tr'),
     u: makeNonVoidElement<
@@ -564,145 +644,46 @@ export function makeDom<State, Event>() {
       PhrasingContent<State, Event>,
       U<State, Event>
     >('u'),
-    ul: makeNonVoidElement<State, Event, Li<State, Event>, Ul<State, Event>>(
-      'ul',
-    ),
-
-    svg: makeNonVoidElement<
+    ul: makeNonVoidElement<
       State,
       Event,
-      SvgContent<State, Event>,
-      Svg<State, Event>
-    >('svg/svg'),
-    circle: makeVoidElement<State, Event, Circle<State, Event>>('svg/circle'),
-    ellipse: makeVoidElement<State, Event, Ellipse<State, Event>>(
-      'svg/ellipse',
-    ),
-    image: makeVoidElement<State, Event, Image<State, Event>>('svg/image'),
-    line: makeVoidElement<State, Event, Line<State, Event>>('svg/line'),
-    polyline: makeVoidElement<State, Event, Polyline<State, Event>>(
-      'svg/polyline',
-    ),
-    polygon: makeVoidElement<State, Event, Polygon<State, Event>>(
-      'svg/polygon',
-    ),
-    path: makeVoidElement<State, Event, Path<State, Event>>('svg/path'),
-    rect: makeVoidElement<State, Event, Rect<State, Event>>('svg/rect'),
-    use: makeVoidElement<State, Event, Use<State, Event>>('svg/use'),
-    stop: makeVoidElement<State, Event, Stop<State, Event>>('svg/stop'),
-
-    g: makeNonVoidElement<
-      State,
-      Event,
-      SvgContent<State, Event>,
-      G<State, Event>
-    >('svg/g'),
-    defs: makeNonVoidElement<
-      State,
-      Event,
-      SvgContent<State, Event>,
-      Defs<State, Event>
-    >('svg/defs'),
-    symbol: makeNonVoidElement<
-      State,
-      Event,
-      SvgContent<State, Event>,
-      SvgSymbol<State, Event>
-    >('svg/symbol'),
-    marker: makeNonVoidElement<
-      State,
-      Event,
-      SvgContent<State, Event>,
-      Marker<State, Event>
-    >('svg/marker'),
-    clipPath: makeNonVoidElement<
-      State,
-      Event,
-      SvgContent<State, Event>,
-      ClipPath<State, Event>
-    >('svg/clipPath'),
-    mask: makeNonVoidElement<
-      State,
-      Event,
-      SvgContent<State, Event>,
-      Mask<State, Event>
-    >('svg/mask'),
-    pattern: makeNonVoidElement<
-      State,
-      Event,
-      SvgContent<State, Event>,
-      Pattern<State, Event>
-    >('svg/pattern'),
-    linearGradient: makeNonVoidElement<
-      State,
-      Event,
-      Stop<State, Event>,
-      LinearGradient<State, Event>
-    >('svg/linearGradient'),
-    radialGradient: makeNonVoidElement<
-      State,
-      Event,
-      Stop<State, Event>,
-      RadialGradient<State, Event>
-    >('svg/radialGradient'),
-    text: makeNonVoidElement<
-      State,
-      Event,
-      SvgTextContent<State, Event>,
-      SvgText<State, Event>
-    >('svg/text'),
-    tspan: makeNonVoidElement<
-      State,
-      Event,
-      SvgTextContent<State, Event>,
-      Tspan<State, Event>
-    >('svg/tspan'),
-    textPath: makeNonVoidElement<
-      State,
-      Event,
-      SvgTextContent<State, Event>,
-      TextPath<State, Event>
-    >('svg/textPath'),
-    title: makeNonVoidElement<State, Event, string, SvgTitle<State, Event>>(
-      'svg/title',
-    ),
-    desc: makeNonVoidElement<State, Event, string, Desc<State, Event>>(
-      'svg/desc',
-    ),
-
-    element: (tag: string) =>
-      makeNonVoidElement<
-        State,
-        Event,
-        FlowContent<State, Event>,
-        NonVoidElement<State, Event, string, FlowContent<State, Event>>
-      >(tag) as unknown as (
-        ...attrs: readonly (readonly [string, string] | NodeId)[]
-      ) => (
-        ...children: readonly FlowContent<State, Event>[]
-      ) => CustomElement<State, Event>,
+      Li<State, Event> | AnyCustomElement<State, Event>,
+      Ul<State, Event>
+    >('ul'),
 
     /**
-     * `element` for the SVG namespace: the tag is prefixed so the renderer
-     * builds it with createElementNS. Use it for what has no typed builder --
-     * filter primitives (`feGaussianBlur` and friends), `animate`, and
-     * `foreignObject`, whose HTML children correctly go back to the HTML
-     * namespace because their tags carry no prefix.
+     * An element the framework has no builder for -- a custom element, or a
+     * tag from another namespace. Pass `namespace` for the latter:
      *
-     * Plain `element('g')` inside an `svg` will not work: an unprefixed tag
-     * lands in the HTML namespace and the browser renders nothing.
+     * ```ts
+     * element('feGaussianBlur', { namespace: 'http://www.w3.org/2000/svg' })
+     * ```
+     *
+     * The result is branded `CustomElement`, so it is accepted anywhere a
+     * content model admits third-party elements -- inside `span` and `button`
+     * as well as `div`. Built-in elements are deliberately not branded, which
+     * is what stops that admission from erasing the models. See
+     * `CustomElement`.
      */
-    svgElement: (tag: string) =>
+    element: (tag: string, options?: ElementOptions) =>
       makeNonVoidElement<
         State,
         Event,
-        FlowContent<State, Event>,
-        NonVoidElement<State, Event, string, FlowContent<State, Event>>
-      >(`svg/${tag}`) as unknown as (
-        ...attrs: readonly (readonly [string, string] | NodeId)[]
-      ) => (
-        ...children: readonly FlowContent<State, Event>[]
-      ) => CustomElement<State, Event>,
+        Node<State, Event>,
+        CustomElement<State, Event>
+      >(tag, { ...options, custom: true }),
+
+    /**
+     * `element` for a tag that takes no children. Void-ness is structural --
+     * see `foldNode` -- so this is the only way to declare it, and calling
+     * `element` instead would leave the renderer expecting children that never
+     * come.
+     */
+    voidElement: (tag: string, options?: ElementOptions) =>
+      makeVoidElement<State, Event, CustomVoidElement<State, Event>>(tag, {
+        ...options,
+        custom: true,
+      }),
 
     nodeGroup: nodeGroup<State, Event>,
     _: _<State, Event>,
@@ -729,16 +710,10 @@ export function makeDom<State, Event>() {
     button__: (...attrs: AttrArg[]) => functions.button(...attrs)(),
     cite_: functions.cite(),
     cite__: (...attrs: AttrArg[]) => functions.cite(...attrs)(),
-    clipPath_: functions.clipPath(),
-    clipPath__: (...attrs: AttrArg[]) => functions.clipPath(...attrs)(),
     code_: functions.code(),
     code__: (...attrs: AttrArg[]) => functions.code(...attrs)(),
     dd_: functions.dd(),
     dd__: (...attrs: AttrArg[]) => functions.dd(...attrs)(),
-    defs_: functions.defs(),
-    defs__: (...attrs: AttrArg[]) => functions.defs(...attrs)(),
-    desc_: functions.desc(),
-    desc__: (...attrs: AttrArg[]) => functions.desc(...attrs)(),
     details_: functions.details(),
     details__: (...attrs: AttrArg[]) => functions.details(...attrs)(),
     div_: functions.div(),
@@ -759,8 +734,6 @@ export function makeDom<State, Event>() {
     footer__: (...attrs: AttrArg[]) => functions.footer(...attrs)(),
     form_: functions.form(),
     form__: (...attrs: AttrArg[]) => functions.form(...attrs)(),
-    g_: functions.g(),
-    g__: (...attrs: AttrArg[]) => functions.g(...attrs)(),
     h1_: functions.h1(),
     h1__: (...attrs: AttrArg[]) => functions.h1(...attrs)(),
     h2_: functions.h2(),
@@ -783,17 +756,10 @@ export function makeDom<State, Event>() {
     label__: (...attrs: AttrArg[]) => functions.label(...attrs)(),
     li_: functions.li(),
     li__: (...attrs: AttrArg[]) => functions.li(...attrs)(),
-    linearGradient_: functions.linearGradient(),
-    linearGradient__: (...attrs: AttrArg[]) =>
-      functions.linearGradient(...attrs)(),
     main_: functions.main(),
     main__: (...attrs: AttrArg[]) => functions.main(...attrs)(),
     mark_: functions.mark(),
     mark__: (...attrs: AttrArg[]) => functions.mark(...attrs)(),
-    marker_: functions.marker(),
-    marker__: (...attrs: AttrArg[]) => functions.marker(...attrs)(),
-    mask_: functions.mask(),
-    mask__: (...attrs: AttrArg[]) => functions.mask(...attrs)(),
     nav_: functions.nav(),
     nav__: (...attrs: AttrArg[]) => functions.nav(...attrs)(),
     ol_: functions.ol(),
@@ -802,15 +768,10 @@ export function makeDom<State, Event>() {
     option__: (...attrs: AttrArg[]) => functions.option(...attrs)(),
     p_: functions.p(),
     p__: (...attrs: AttrArg[]) => functions.p(...attrs)(),
-    pattern_: functions.pattern(),
-    pattern__: (...attrs: AttrArg[]) => functions.pattern(...attrs)(),
     pre_: functions.pre(),
     pre__: (...attrs: AttrArg[]) => functions.pre(...attrs)(),
     q_: functions.q(),
     q__: (...attrs: AttrArg[]) => functions.q(...attrs)(),
-    radialGradient_: functions.radialGradient(),
-    radialGradient__: (...attrs: AttrArg[]) =>
-      functions.radialGradient(...attrs)(),
     s_: functions.s(),
     s__: (...attrs: AttrArg[]) => functions.s(...attrs)(),
     section_: functions.section(),
@@ -829,20 +790,12 @@ export function makeDom<State, Event>() {
     summary__: (...attrs: AttrArg[]) => functions.summary(...attrs)(),
     sup_: functions.sup(),
     sup__: (...attrs: AttrArg[]) => functions.sup(...attrs)(),
-    svg_: functions.svg(),
-    svg__: (...attrs: AttrArg[]) => functions.svg(...attrs)(),
-    symbol_: functions.symbol(),
-    symbol__: (...attrs: AttrArg[]) => functions.symbol(...attrs)(),
     table_: functions.table(),
     table__: (...attrs: AttrArg[]) => functions.table(...attrs)(),
     tbody_: functions.tbody(),
     tbody__: (...attrs: AttrArg[]) => functions.tbody(...attrs)(),
     td_: functions.td(),
     td__: (...attrs: AttrArg[]) => functions.td(...attrs)(),
-    text_: functions.text(),
-    text__: (...attrs: AttrArg[]) => functions.text(...attrs)(),
-    textPath_: functions.textPath(),
-    textPath__: (...attrs: AttrArg[]) => functions.textPath(...attrs)(),
     textarea_: functions.textarea(),
     textarea__: (...attrs: AttrArg[]) => functions.textarea(...attrs)(),
     tfoot_: functions.tfoot(),
@@ -853,12 +806,8 @@ export function makeDom<State, Event>() {
     thead__: (...attrs: AttrArg[]) => functions.thead(...attrs)(),
     time_: functions.time(),
     time__: (...attrs: AttrArg[]) => functions.time(...attrs)(),
-    title_: functions.title(),
-    title__: (...attrs: AttrArg[]) => functions.title(...attrs)(),
     tr_: functions.tr(),
     tr__: (...attrs: AttrArg[]) => functions.tr(...attrs)(),
-    tspan_: functions.tspan(),
-    tspan__: (...attrs: AttrArg[]) => functions.tspan(...attrs)(),
     u_: functions.u(),
     u__: (...attrs: AttrArg[]) => functions.u(...attrs)(),
     ul_: functions.ul(),
@@ -910,28 +859,16 @@ export function foldNode<State, Event, A>(
       return cases.onView(node)
 
     case 'Element':
-      switch (node.tag) {
-        case 'br':
-        case 'hr':
-        case 'img':
-        case 'input':
-        case 'svg/circle':
-        case 'svg/ellipse':
-        case 'svg/image':
-        case 'svg/line':
-        case 'svg/polyline':
-        case 'svg/polygon':
-        case 'svg/path':
-        case 'svg/rect':
-        case 'svg/use':
-        case 'svg/stop':
-          return cases.onVoidElement(node)
-        default:
-          // CustomElement (tag: string) prevents discriminated narrowing here;
-          // all non-void cases reaching this branch have children: Node[]
-          return cases.onNonVoidElement(
+      // Void-ness is structural, not a list of known tags. `makeVoidElement`
+      // omits `children` entirely and `makeNonVoidElement` always sets it (to
+      // `[]` when empty), so this test is exact -- and unlike a tag list it
+      // works for elements the framework has never heard of, which is what
+      // lets applications define their own. An element literal built by hand
+      // must include `children` to be treated as non-void.
+      return 'children' in node
+        ? cases.onNonVoidElement(
             node as NonVoidElement<State, Event, string, Node<State, Event>>,
           )
- }
+        : cases.onVoidElement(node)
   }
 }

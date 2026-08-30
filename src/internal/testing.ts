@@ -513,12 +513,12 @@ class Document {
   }
 
   createElement(tag: string): ElementNode {
-    // A browser rejects a tag name containing '/' with InvalidCharacterError.
-    // Reproducing that is the point: without it this fake document happily
-    // builds <svg/circle> elements and hides the very bug this guards.
-    // Narrower than the XML Name production a browser accepts, but wide enough
-    // for HTML and custom-element names -- it only needs to catch separators
-    // like '/' and ':' that can't appear in a tag name.
+    // A browser rejects a tag name containing '/' or ':' with
+    // InvalidCharacterError, and so does this. Applications can now name their
+    // own elements, so a typo'd or namespace-prefixed tag reaching
+    // createElement should fail here rather than quietly producing an element
+    // no browser would accept. Narrower than the XML Name production a browser
+    // allows, but wide enough for HTML and custom-element names.
     if (!/^[A-Za-z][A-Za-z0-9._-]*$/.test(tag)) {
       throw new Error(
         `InvalidCharacterError: the tag name provided ('${tag}') is not a valid name`,

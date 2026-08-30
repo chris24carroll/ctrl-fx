@@ -6,6 +6,7 @@ export default defineConfig({
     effects: 'src/effects.ts',
     testing: 'src/testing.ts',
     router: 'src/router.ts',
+    svg: 'src/svg.ts',
     webcomponent: 'src/webcomponent.ts',
     'dom/index': 'src/dom/index.ts',
     'db/index': 'src/db/index.ts',

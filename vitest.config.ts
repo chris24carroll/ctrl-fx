@@ -7,6 +7,7 @@ export default defineConfig({
   resolve: {
     alias: {
       'ctrl-fx/router': resolve(src, 'router.ts'),
+      'ctrl-fx/svg': resolve(src, 'svg.ts'),
       'ctrl-fx/effects': resolve(src, 'effects.ts'),
       'ctrl-fx/dom': resolve(src, 'dom/index.ts'),
       'ctrl-fx/db': resolve(src, 'db/public.ts'),
