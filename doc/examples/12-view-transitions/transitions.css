@@ -1,0 +1,93 @@
+/* Everything about how the transition *looks* lives here. ctrl-fx never learns
+   what an animation is -- app.ts only decides, per state update, whether the
+   commit should run inside document.startViewTransition. */
+
+.page {
+  view-transition-name: page;
+
+  /* A fixed box, deliberately. The browser snapshots a named element at its
+     own size, then morphs one box into the other while your animation plays --
+     two movements at once if the pages differ in size. Pinning the box means
+     there is nothing to morph. Scrolling happens inside it, which also keeps
+     the browser's back/forward scroll restoration out of the way: that lands
+     between startViewTransition() and the snapshot, and would otherwise
+     capture a view the user never saw.
+
+     When the page *is* the whole viewport, don't name it -- animate the `root`
+     group instead. It is always snapshotted at the viewport, so it has the
+     same two properties for free, and you give the surrounding chrome its own
+     view-transition-name to lift it out. */
+  height: 260px;
+  overflow: auto;
+  padding: 0 16px;
+  border: 1px solid #d0d0d0;
+  border-radius: 6px;
+  background: #fff;
+}
+
+/* Naming .page lifts it into its own group; *everything else on the page* --
+   here the nav bar and the surrounding docs chrome -- stays in `root`, and
+   `root` is crossfaded by the browser unless you say otherwise. Miss this and
+   the whole page dissolves behind your slide on every navigation. */
+::view-transition-old(root),
+::view-transition-new(root),
+::view-transition-group(root) {
+  animation: none;
+}
+
+/* No animation unless a direction says otherwise, so an unexpected transition
+   is a clean cut rather than the browser's default crossfade. */
+::view-transition-old(page),
+::view-transition-new(page),
+::view-transition-group(page) {
+  animation: none;
+  /* The default is plus-lighter, which suits a crossfade and washes out a
+     slide wherever the two snapshots overlap. */
+  mix-blend-mode: normal;
+}
+
+/* Forward: the new page slides in over the old one, which is held still.
+   ::view-transition-new already paints above ::view-transition-old. */
+:root:has(.page[data-nav='forward'])::view-transition-new(page) {
+  animation: page-slide-in 220ms ease-out;
+}
+
+/* Backward: the old page slides off to the right, revealing the new one
+   already in place beneath it -- so it has to be lifted above the incoming
+   snapshot, which is not the default paint order.
+
+   `forwards` matters here and not above: this animation ends somewhere other
+   than its base style, so without it the outgoing snapshot snaps back on
+   screen for the frame between the animation ending and the browser removing
+   the pseudo-elements -- a flash of the page you just left.
+
+   :has() resolves against the live post-commit DOM, so both pseudo-elements
+   read the incoming navigation's direction. */
+:root:has(.page[data-nav='backward'])::view-transition-old(page) {
+  animation: page-slide-out 220ms ease-in forwards;
+  z-index: 1;
+}
+
+@keyframes page-slide-in {
+  from {
+    transform: translateX(100%);
+    opacity: 0.4;
+  }
+}
+
+@keyframes page-slide-out {
+  to {
+    transform: translateX(100%);
+    opacity: 0.4;
+  }
+}
+
+/* Last, and matching the direction rules' specificity so it wins:
+   `.page[data-nav]` is (0,2,0), the same as `.page[data-nav='x']`, and a media
+   query adds none of its own. */
+@media (prefers-reduced-motion: reduce) {
+  :root:has(.page[data-nav])::view-transition-old(page),
+  :root:has(.page[data-nav])::view-transition-new(page) {
+    animation: none;
+  }
+}

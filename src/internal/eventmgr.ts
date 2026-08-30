@@ -422,7 +422,19 @@ abstract class EventManagerDelegate {
         break
       }
 
-      case 'popstate':
+      case 'popstate': {
+        const loc = internalLocationFromLocation(currentLocation(this.window))
+        // Split from 'locationchange' below so `listener` narrows to
+        // PopStateListener and the second argument typechecks. A synthetic
+        // 'locationchange' has no originating traversal, so it has nothing to
+        // report here.
+        effect = listener.onChange(loc, {
+          hasUAVisualTransition:
+            ev.type === 'popstate' && ev.hasUAVisualTransition === true,
+        })
+        break
+      }
+
       case 'locationchange': {
         const loc = internalLocationFromLocation(currentLocation(this.window))
         effect = listener.onChange(loc)

@@ -10,6 +10,7 @@ import {
   resultT,
   traverse,
   updateState,
+  updateStateWithViewTransition,
 } from './effects'
 import { lensFromProp } from './utils/lens'
 import { failure, success } from './utils/result'
@@ -140,6 +141,43 @@ describe('mapState', () => {
     const e = getState<Inner, never>()
     const mapped = mapState(e, lens)
     expect(mapped._type).toBe('FlatMap')
+  })
+
+  it('keeps a updateStateWithViewTransition transitioning through the lens', () => {
+    // Regression guard. mapState is the only place that *rebuilds* an
+    // UpdateState operation rather than passing it through, so it is the only
+    // place that can drop the transition flag -- and dropping it fails
+    // silently: a updateStateWithViewTransition inside a lens-zoomed child effect would just
+    // stop animating, with no type or runtime error to notice.
+    const e = updateStateWithViewTransition<Inner, never>(s => ({
+      count: s.count + 1,
+    }))
+    const mapped = mapState(e, lens)
+    expect(mapped._type).toBe('Suspend')
+    if (mapped._type === 'Suspend') {
+      expect(mapped.operation._type).toBe('UpdateState')
+      if (mapped.operation._type === 'UpdateState') {
+        expect(mapped.operation.transition).toBe(true)
+        const result = mapped.operation.input({
+          inner: { count: 5 },
+          other: 'x',
+        })
+        expect(result.inner.count).toBe(6)
+      }
+    }
+  })
+
+  it('leaves an ordinary updateState untransitioned through the lens', () => {
+    const mapped = mapState(
+      updateState<Inner, never>(s => s),
+      lens,
+    )
+    if (
+      mapped._type === 'Suspend' &&
+      mapped.operation._type === 'UpdateState'
+    ) {
+      expect(mapped.operation.transition).toBe(false)
+    }
   })
 })
 

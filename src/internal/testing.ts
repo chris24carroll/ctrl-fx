@@ -455,10 +455,43 @@ class OtherEvent extends Event {
   }
 }
 
+export type ViewTransitionMode = 'sync' | 'manual'
+
 class Document {
   head = this.createElement('head')
   body = this.createElement('body')
   visibilityState: 'visible' | 'hidden' = 'visible'
+
+  /**
+   * How startViewTransition behaves. 'sync' runs the callback immediately, so
+   * ctrl-fx/testing stays deterministic and an app that swaps updateState for
+   * updateStateWithViewTransition sees no change in its tests. 'manual' queues callbacks for
+   * flushViewTransitions, which is what it takes to test the commit queue --
+   * the interesting behaviour all lives in the window between the call and
+   * the callback, and a synchronous stub has no such window.
+   */
+  viewTransitionMode: ViewTransitionMode = 'sync'
+
+  private pendingViewTransitions: (() => void)[] = []
+
+  /** Number of startViewTransition calls so far -- coalescing is counted here. */
+  viewTransitionCount = 0
+
+  startViewTransition(callback: () => void): void {
+    this.viewTransitionCount++
+    if (this.viewTransitionMode === 'sync') {
+      callback()
+    } else {
+      this.pendingViewTransitions.push(callback)
+    }
+  }
+
+  /** Runs the callbacks queued in 'manual' mode, oldest first. */
+  flushViewTransitions(): void {
+    const pending = this.pendingViewTransitions
+    this.pendingViewTransitions = []
+    pending.forEach(callback => callback())
+  }
 
   private documentEventListeners: {
     type: string
@@ -533,7 +566,7 @@ export type RealLocation = {
   hash: string
 }
 
-class Window {
+export class Window {
   document = new Document()
   innerWidth: number = 1024
   innerHeight: number = 768
@@ -562,6 +595,20 @@ class Window {
       options,
     })
   }
+
+  /**
+   * Fans an event out to the window listeners registered for its type. The
+   * real window has this; the fake one didn't need it until eventmgr's
+   * popstate handling started re-dispatching 'locationchange' through it.
+   * Copies the list first, since a listener may register or remove others.
+   */
+  dispatchEvent(event: { type: string }): void {
+    this.eventListeners
+      .filter(el => el.type === event.type)
+      .slice()
+      .forEach(el => el.listener(event as unknown as Event))
+  }
+
   removeEventListener(
     type: string,
     listener: (event: Event) => void,
@@ -599,7 +646,7 @@ function serializeElement(elem: ElementNode): DomElement {
   }
 }
 
-function serializeDom(doc: Document): TestableDom {
+export function serializeDom(doc: Document): TestableDom {
   return {
     head: serializeElement(doc.head),
     body: serializeElement(doc.body),
@@ -728,7 +775,7 @@ function querySelectorAllInApp(
   return results
 }
 
-function makeWindow(): Window {
+export function makeWindow(): Window {
   const win = new Window()
   const root = win.document.createElement('div')
   root.setAttribute('id', 'app')

@@ -80,6 +80,13 @@ export type ComponentNode = {
   component: Component<unknown, unknown, unknown>
   nodeId: NodeId
   state: ComponentState
+  /**
+   * Whether this component has been through a render pass. Distinct from
+   * `state`, which goes Ready the moment a new value arrives -- a commit
+   * deferred into a view transition leaves the component Ready but not yet
+   * rendered. Only the first render queues onRender effects.
+   */
+  hasRendered: boolean
   containerListeners: readonly ContainerListener<unknown, unknown>[]
   componentEventListeners: readonly ComponentEventListener<
     unknown,
@@ -105,6 +112,7 @@ export function componentNode(
     component,
     nodeId,
     state: { _type: 'Uninitialized' },
+    hasRendered: false,
     containerListeners: [],
     componentEventListeners: [],
     before(node: InternalNode) {

@@ -197,6 +197,12 @@ type SetTimeout = {
 type UpdateState<State> = {
   _type: 'UpdateState'
   input: (state: State) => State
+  /**
+   * When true the DOM commit for this update is handed to
+   * `document.startViewTransition` instead of running synchronously. See
+   * `updateStateWithViewTransition`.
+   */
+  transition?: boolean
 }
 
 export type StorageTarget = 'local' | 'session'
@@ -1283,11 +1289,42 @@ export function setTimeout<State, Event>(
 export function updateState<State, Event>(
   f: (state: State) => State,
 ): Effect<State, Event, void> {
+  return updateStateEffect(f, false)
+}
+
+/**
+ * `updateState`, but the resulting DOM commit runs inside
+ * `document.startViewTransition`, so the browser crossfades (or animates, per
+ * your `::view-transition-old`/`::view-transition-new` CSS) between the old and
+ * new DOM. Falls back to an ordinary synchronous commit in browsers that don't
+ * support it.
+ *
+ * The state itself still updates synchronously -- `getState` and the rest of
+ * the effect chain see the new value immediately. Only the DOM lags, by the one
+ * frame the browser takes to snapshot the old view. So an effect sequenced after
+ * this one that *reads or touches the DOM* -- `focusElement`, `scrollElement`,
+ * measurement -- sees the pre-update DOM. `onRender` is unaffected: it fires
+ * inside the transition, once the new DOM exists.
+ *
+ * Renders arriving during that frame are coalesced into the same transition and
+ * committed from the latest state, so a burst of updates animates once.
+ */
+export function updateStateWithViewTransition<State, Event>(
+  f: (state: State) => State,
+): Effect<State, Event, void> {
+  return updateStateEffect(f, true)
+}
+
+function updateStateEffect<State, Event>(
+  f: (state: State) => State,
+  transition: boolean,
+): Effect<State, Event, void> {
   return {
     _type: 'Suspend',
     operation: {
       _type: 'UpdateState',
       input: f,
+      transition,
     },
     flatMap<B>(f: () => Effect<State, Event, B>): Effect<State, Event, B> {
       return flatMap(this, f)
@@ -1752,7 +1789,15 @@ export function mapState<StateA, StateB, Event, R>(
         }
 
         case 'UpdateState': {
-          return updateState((stateB: StateB) => {
+          // Pick the builder off the flag. This is the only UpdateState site
+          // that *rebuilds* the operation rather than passing it through, so
+          // it is the only one that can lose `transition` -- and losing it
+          // fails silently: a updateStateWithViewTransition inside a lens-zoomed child effect
+          // would simply stop animating, with no type or runtime error.
+          const build = effect.operation.transition
+            ? updateStateWithViewTransition
+            : updateState
+          return build((stateB: StateB) => {
             const stateAUpdate = effect.operation.input as (
               stateA: StateA,
             ) => StateA
@@ -2078,6 +2123,7 @@ export function makeEffects<State, Event>() {
     scheduleTask: scheduleTask<State, Event>,
     setTimeout: setTimeout<State, Event>,
     updateState: updateState<State, Event>,
+    updateStateWithViewTransition: updateStateWithViewTransition<State, Event>,
     pure<A>(a: A): Effect<State, Event, A> {
       return pure(a)
     },

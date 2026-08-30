@@ -6,7 +6,7 @@ import { nodeId } from "../dom/nodeid";
 import type { Effect } from "../effects";
 import { eq, exhaustivenessCheck } from "../utils";
 import { EventManager } from "./eventmgr";
-import type { Interpreter } from "./interpreter";
+import type { Interpreter, SetStateOptions } from "./interpreter";
 import type { RealDocument, RealElement, RealWindow } from "./realdom";
 import type { StyleRegistry } from "./styleregistry";
 import { TaskRegistry } from "./taskreg";
@@ -94,6 +94,25 @@ export class ComponentManager {
 
   private onRootEvent: ((event: unknown) => void) | undefined;
 
+  // The commit seam. A commit is normally synchronous with the state update
+  // that caused it; `updateStateWithViewTransition` breaks that apart, because
+  // document.startViewTransition insists on owning the DOM mutation and calls
+  // its callback asynchronously (it snapshots the old view first).
+  //
+  // `commitDepth` is >0 while a commit is running, so renders raised from
+  // inside one -- a child's initialState, an onRender effect, the transition
+  // callback itself -- join it instead of opening another.
+  private commitDepth = 0;
+  // A transition callback is scheduled but hasn't run yet. Covers only that
+  // window, not the animation that follows: an update arriving mid-animation
+  // should start a fresh transition and let the browser skip the old one,
+  // which is what rapid navigation wants.
+  private transitionPending = false;
+  // Paths whose DOM is waiting on that callback, in the order their updates
+  // arrived. Coalescing: a burst of updates animates once, committed from the
+  // latest state.
+  private dirtyPaths: Map<string, ComponentPath> = new Map();
+
   // Paths that were already mounted (and had their onRender effects fired)
   // by some earlier, unrelated ComponentManager instance -- e.g. a prior
   // `.run()` call in ctrl-fx/testing, which mounts a fresh ComponentManager
@@ -169,7 +188,7 @@ export class ComponentManager {
   /** Paths of components (past their initial render) and views currently mounted. */
   getMountedPaths(): ReadonlySet<string> {
     const componentPaths = Object.entries(this.components)
-      .filter(([, node]) => node.state._type === "Ready")
+      .filter(([, node]) => node.hasRendered)
       .map(([path]) => path);
     return new Set([...componentPaths, ...Object.keys(this.views)]);
   }
@@ -211,30 +230,111 @@ export class ComponentManager {
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           return (that.components[componentPath.format()].state as any).value;
         },
-        setState: (state: unknown) => {
-          that.renderComponent(componentPath, state);
+        setState: (state: unknown, options?: SetStateOptions) => {
+          that.renderComponent(componentPath, state, options);
         },
       },
       this.taskRegistry,
     );
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  private renderComponent(componentPath: ComponentPath, state: any): void {
+  /**
+   * Accepts a new state for a component and decides when its DOM commit runs.
+   * The state itself always moves synchronously -- see the comment on the
+   * assignment below.
+   */
+  private renderComponent(
+    componentPath: ComponentPath,
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    state: any,
+    options?: SetStateOptions,
+  ): void {
     const component = this.components[componentPath.format()];
     if (!component) {
       return;
     }
 
-    // if state hasn't changed, nothing to do
+    // if state hasn't changed, nothing to do. Still correct once commits can
+    // be deferred: after the assignment below, an equal value means a render
+    // for it is already queued or already done.
     if (component.state._type === "Ready" && eq(component.state.value, state)) {
       return;
     }
 
-    const isInitialMount = component.state._type === "Uninitialized";
+    // Synchronous even when the commit is not. getState and the rest of the
+    // effect chain must never see a stale value; it is only the DOM that is
+    // allowed to lag, and only until the transition callback runs.
+    component.state = { _type: "Ready", value: state };
+
+    if (this.commitDepth > 0) {
+      this.commit(componentPath);
+      return;
+    }
+
+    if (this.transitionPending) {
+      this.dirtyPaths.set(componentPath.format(), componentPath);
+      return;
+    }
+
+    const startViewTransition = this.document.startViewTransition;
+    // Never on the initial mount: there is no old view to snapshot, so the
+    // whole tree would animate in from nothing.
+    if (options?.transition && startViewTransition && component.hasRendered) {
+      this.transitionPending = true;
+      this.dirtyPaths.set(componentPath.format(), componentPath);
+      startViewTransition.call(this.document, () => this.flushTransition());
+      return;
+    }
+
+    this.commit(componentPath);
+  }
+
+  private commit(componentPath: ComponentPath): void {
+    this.commitDepth++;
+    try {
+      this.commitRender(componentPath);
+    } finally {
+      this.commitDepth--;
+    }
+  }
+
+  /** Runs the commits that were waiting on a view transition's callback. */
+  private flushTransition(): void {
+    this.transitionPending = false;
+    const paths = [...this.dirtyPaths.values()];
+    this.dirtyPaths.clear();
+    try {
+      paths.forEach((path) => {
+        // An earlier commit in this same flush may have removed the component
+        // a later path points at.
+        if (this.components[path.format()]) {
+          this.commit(path);
+        }
+      });
+    } catch (e) {
+      // Surface where a synchronous render error surfaces today -- via
+      // window.onerror -- rather than as an unhandled rejection of the
+      // transition's updateCallbackDone, which is a much quieter channel.
+      setTimeout(() => {
+        throw e;
+      });
+    }
+  }
+
+  private commitRender(componentPath: ComponentPath): void {
+    const component = this.components[componentPath.format()];
+    if (!component || component.state._type !== "Ready") {
+      return;
+    }
+    const state = component.state.value;
+
+    const isInitialMount = !component.hasRendered;
     const wasAlreadyMounted = this.alreadyMountedPaths.has(componentPath.format());
 
-    component.state = { _type: "Ready", value: state };
+    // Set before the render effects are flushed, not after: an onRender effect
+    // that updates state re-enters here for this same path, and would queue
+    // its own effects a second time -- forever -- if this still read false.
+    component.hasRendered = true;
 
     const newNodeGroup = component.component.view(
       state,

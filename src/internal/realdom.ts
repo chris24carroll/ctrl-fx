@@ -256,6 +256,20 @@ export type RealChangeEvent = {
   eventPhase: number
 }
 
+export type RealPopStateEvent = {
+  type: 'popstate'
+  /**
+   * Whether the browser already ran its own visual transition for this
+   * traversal. Optional because only some browsers report it -- absent reads
+   * as false, which is the safe direction.
+   */
+  hasUAVisualTransition?: boolean
+  target: RealEventTarget | null
+  preventDefault(): void
+  stopImmediatePropagation(): void
+  eventPhase: number
+}
+
 export type OtherEvent = {
   type: 'other'
   target: RealEventTarget | null
@@ -265,6 +279,7 @@ export type OtherEvent = {
 }
 
 export type RealEvent =
+  | RealPopStateEvent
   | RealTouchEvent
   | RealKeyboardEvent
   | RealFocusEvent
@@ -285,6 +300,13 @@ export type RealDocument = {
   querySelector(selector: string): RealElement | null
   createElement(tag: string): RealElement
   createElementNS(namespace: string, tag: string): RealElement
+  /**
+   * The View Transitions API, absent in browsers that don't support it -- its
+   * absence *is* the feature test. Declared returning void because nothing
+   * here uses the ViewTransition object; add `skipTransition`/`finished` when
+   * something needs them.
+   */
+  startViewTransition?(callback: () => void): void
   readonly visibilityState: 'visible' | 'hidden'
   addEventListener(
     type: string,

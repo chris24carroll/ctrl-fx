@@ -7,6 +7,7 @@ import type {
   EventListenerResult,
   EventOptions,
   KeyData,
+  PopStateInfo,
 } from './events'
 import { nodeId, type NodeId } from './nodeid'
 
@@ -28,7 +29,10 @@ export type NodeGroup<State, Event> = {
 
   /** Runs `effect` when the browser back/forward buttons are used. */
   onPopState(
-    effect: (location: InternalLocation) => Effect<State, Event, void>,
+    effect: (
+      location: InternalLocation,
+      info: PopStateInfo,
+    ) => Effect<State, Event, void>,
   ): NodeGroup<State, Event>
 
   /** Runs `effect` on any location change, including `pushState` and `replaceState` as well as `popstate`. */
@@ -91,7 +95,10 @@ export function nodeGroup<State, Event>(
     },
 
     onPopState(
-      effect: (location: InternalLocation) => Effect<State, Event, void>,
+      effect: (
+        location: InternalLocation,
+        info: PopStateInfo,
+      ) => Effect<State, Event, void>,
     ): NodeGroup<State, Event> {
       return {
         ...this,

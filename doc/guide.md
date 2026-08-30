@@ -284,6 +284,47 @@ This is just a convenience to support a form of left-to-right function chaining.
 
 ---
 
+### Animating a state change
+
+A state update normally commits to the DOM synchronously.
+`updateStateWithViewTransition` does the same update, but hands the commit to
+the browser's
+[View Transitions API](https://developer.mozilla.org/en-US/docs/Web/API/View_Transition_API),
+so the browser animates between the old and new DOM:
+
+```typescript
+const { updateStateWithViewTransition } = makeEffects<State, never>()
+
+const goTo = (route: Route) => updateStateWithViewTransition(state => ({ ...state, route }))
+```
+
+ctrl-fx has no animation API and does not want one. What to animate, and how,
+is entirely CSS -- the standard `::view-transition-old` and
+`::view-transition-new` pseudo-elements, plus `view-transition-name` on whatever
+should be tracked across the change:
+
+```css
+.page { view-transition-name: page; }
+::view-transition-old(page) { animation: slide-out 200ms ease-in; }
+::view-transition-new(page) { animation: slide-in 200ms ease-out; }
+```
+
+In a browser without the API, `updateStateWithViewTransition` behaves exactly like
+`updateState`, so no feature test is needed at the call site.
+
+One thing to know. The *state* still updates synchronously -- `getState` and
+the rest of the effect chain see the new value immediately -- but the DOM does
+not, because the browser snapshots the old view before handing back control. So
+an effect sequenced after a `updateStateWithViewTransition` that reads or touches the DOM
+(`focusElement`, `scrollElement`, measuring an element) sees the pre-update DOM.
+`onRender` is unaffected: it fires once the new DOM exists.
+
+Updates arriving during that gap are folded into the same transition and
+committed from the latest state, so a burst of updates animates once rather
+than fighting each other.
+
+---
+
 ### Events
 
 Virtual DOM elements map events to effects. The `Element` events correspond to

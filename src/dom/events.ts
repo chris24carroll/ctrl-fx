@@ -656,9 +656,34 @@ export type ResizeListener<State, Event> = {
   options: EventOptions
 }
 
+/** What the browser can tell us about a history traversal, beyond where it went. */
+export type PopStateInfo = {
+  /**
+   * True when the browser already animated this navigation itself. Safari
+   * drags its own page snapshot during a trackpad back/forward swipe, so an
+   * app that runs a view transition on top of it animates the navigation
+   * twice -- the slide replays the moment the swipe lands. Keyboard and button
+   * traversals don't do this, which is why only the gesture looks doubled.
+   *
+   * Use it to skip your own transition:
+   *
+   * ```ts
+   * .onPopState((location, { hasUAVisualTransition }) =>
+   *   hasUAVisualTransition ? setRouteWithoutAnimating(location) : setRoute(location))
+   * ```
+   *
+   * False in browsers that don't report it, which is the safe direction: you
+   * animate, exactly as you would have anyway.
+   */
+  readonly hasUAVisualTransition: boolean
+}
+
 export type PopStateListener<State, Event> = {
   _type: 'popstate'
-  onChange: (location: InternalLocation) => Effect<State, Event, void>
+  onChange: (
+    location: InternalLocation,
+    info: PopStateInfo,
+  ) => Effect<State, Event, void>
   options: EventOptions
 }
 

@@ -761,7 +761,9 @@ function testingInterpreter<State, Event, A, Custom>(
         }
 
         case 'UpdateState': {
-          callbacks.setState(effect.operation.input(callbacks.getState()))
+          callbacks.setState(effect.operation.input(callbacks.getState()), {
+            transition: effect.operation.transition,
+          })
           callbacks.onComplete(undefined as A)
           return
         }
