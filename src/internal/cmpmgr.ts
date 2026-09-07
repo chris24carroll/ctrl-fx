@@ -392,35 +392,63 @@ export class ComponentManager {
   ): void {
     const mutNewNodes = [...newNodes];
 
+    // The cursor into the old child list cannot simply be carried across the
+    // loop. convertNodeToInternalNode adopts existing views and components --
+    // it reuses them by identity, from the registry -- and they may be adopted
+    // out of *this* list, which detaches them and clears their sibling links.
+    // A carried cursor would then anchor the next insertion against a node
+    // that has just been moved inside the subtree we built, which throws
+    // ("the new child element contains the parent") or corrupts the list.
+    //
+    // Deriving the cursor from the last node we kept avoids that: detach
+    // repairs the surviving siblings' links, so a kept node's nextSibling is
+    // always current, however much was adopted out from behind it.
+    let lastKept: InternalNode | undefined = undefined;
+    let cursor = oldNodes;
+
     while (mutNewNodes.length > 0) {
       const newNode = mutNewNodes.shift()!;
 
       const correspondingOldNode = this.findCorrespondingOldNode(
         newNode,
-        oldNodes,
+        cursor,
         ancestorComponentPath,
       );
 
       if (correspondingOldNode) {
-        if (correspondingOldNode !== oldNodes) {
-          oldNodes?.before(correspondingOldNode);
+        if (correspondingOldNode !== cursor) {
+          cursor?.before(correspondingOldNode);
         }
         this.compareNodes(correspondingOldNode, newNode, ancestorComponentPath);
-        oldNodes = correspondingOldNode.nextSibling;
+        // compareNodes may have replaced that node rather than updating it in
+        // place (removeOldAndAddNew). If it did, the replacement now occupies
+        // the slot, and remembering the node that was removed would leave the
+        // rest of the old children unreachable -- so they would never be
+        // cleaned up and would linger on screen alongside their replacements.
+        lastKept =
+          correspondingOldNode.parent === parent
+            ? correspondingOldNode
+            : lastKept
+              ? lastKept.nextSibling
+              : parent.firstChild;
+        cursor = lastKept ? lastKept.nextSibling : parent.firstChild;
       } else {
         const newInternalNode = this.convertNodeToInternalNode(
           newNode,
           ancestorComponentPath,
         );
-        if (oldNodes) {
-          oldNodes.before(newInternalNode);
+        cursor = lastKept ? lastKept.nextSibling : parent.firstChild;
+        if (cursor) {
+          cursor.before(newInternalNode);
         } else {
           parent.append(newInternalNode);
         }
+        lastKept = newInternalNode;
+        cursor = newInternalNode.nextSibling;
       }
     }
 
-    let oldNode = oldNodes;
+    let oldNode = lastKept ? lastKept.nextSibling : parent.firstChild;
 
     while (oldNode) {
       const next = oldNode.nextSibling;
@@ -506,14 +534,23 @@ export class ComponentManager {
     const parent = oldNode.parent;
 
     const removeOldAndAddNew = () => {
+      // Anchor on the node *before* this one. It survives both the removal and
+      // the conversion; the node after does not, because converting newNode
+      // can move an existing view or component -- possibly that very sibling --
+      // into the subtree being built, leaving nothing valid to insert against.
+      const prevSibling = oldNode.prevSibling;
       const nextSibling = oldNode.nextSibling;
       this.removeNode(oldNode, ancestorComponentPath);
       const newInternalNode = this.convertNodeToInternalNode(
         newNode,
         ancestorComponentPath,
       );
-      if (nextSibling) {
-        nextSibling.after(newInternalNode);
+      if (prevSibling && prevSibling.parent === parent) {
+        prevSibling.after(newInternalNode);
+      } else if (nextSibling && nextSibling.parent === parent) {
+        // `before`, not `after`: the replacement belongs where the old node
+        // was, which is in front of this sibling rather than behind it.
+        nextSibling.before(newInternalNode);
       } else if (parent) {
         parent.append(newInternalNode);
       }

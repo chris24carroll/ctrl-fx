@@ -36,6 +36,13 @@ abstract class Node {
       this.nextSibling.previousSibling = this.previousSibling
     }
 
+    // Clear our own links too, not just the neighbours'. insertBefore only
+    // reassigns previousSibling when the anchor has one, and insertAfter only
+    // reassigns nextSibling when the anchor has one -- so a node re-inserted
+    // at the head or tail of its new parent would otherwise keep a pointer
+    // into the chain it just left, splicing the two lists together.
+    this.previousSibling = null
+    this.nextSibling = null
     this.parentNode = null
   }
 
@@ -156,10 +163,16 @@ class ElementNode extends Node {
     let last = this.lastChild()
 
     if (!last) {
-      this.firstChild = nodes[0]
-      this.firstChild.parentNode = this
+      // Detach first, exactly as insertBefore/insertAfter do: appending a node
+      // that is still attached elsewhere -- which is what re-parenting a view
+      // into a freshly built wrapper does -- would otherwise leave it in both
+      // parents' chains at once.
+      const first = nodes[0]
+      first.remove()
+      this.firstChild = first
+      first.parentNode = this
       nodes = nodes.slice(1)
-      last = this.firstChild
+      last = first
     }
 
     last.after(...nodes)
@@ -736,7 +749,12 @@ function dispatchCustomEvent(
 function dispatchTextInput(element: ElementNode, value: string): void {
   const syntheticEvent = {
     type: 'input',
-    target: { tagName: 'INPUT', value, selectionStart: value.length, selectionEnd: value.length },
+    target: {
+      tagName: 'INPUT',
+      value,
+      selectionStart: value.length,
+      selectionEnd: value.length,
+    },
     eventPhase: 2,
     defaultPrevented: false,
     propagationStopped: false,
@@ -853,11 +871,12 @@ class TestableComponentImpl<
     ...interactions: Interaction[]
   ): TestableComponent<State, Params, Event, Custom> {
     const win = makeWindow()
-    const { interpreter, getData, advanceTime, fireBroadcast } = makeTestingInterpreter(
-      this.data,
-      win as unknown as RealWindow,
-      this.config,
-    )
+    const { interpreter, getData, advanceTime, fireBroadcast } =
+      makeTestingInterpreter(
+        this.data,
+        win as unknown as RealWindow,
+        this.config,
+      )
 
     const currentState = this.state
     const wrappedComponent: Component<State, Params, Event> = {
@@ -865,7 +884,9 @@ class TestableComponentImpl<
       initialState: (_params: Params) => pure(currentState),
     }
 
-    const appNode = win.document.getElementById('app')! as unknown as RealElement
+    const appNode = win.document.getElementById(
+      'app',
+    )! as unknown as RealElement
     const mgr = new ComponentManager(
       wrappedComponent as Component<unknown, unknown, unknown>,
       appNode,
@@ -890,7 +911,11 @@ class TestableComponentImpl<
             const cssSelector = qs.selector
             const results = win.document.body.querySelectorAll(cssSelector)
             results.forEach(el =>
-              dispatchCustomEvent(el, interaction.eventName, interaction.detail),
+              dispatchCustomEvent(
+                el,
+                interaction.eventName,
+                interaction.detail,
+              ),
             )
             break
           }
