@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { advanceTime, click, one, testApplication } from 'ctrl-fx/testing'
-import { directionBetween, view, type State } from './app'
+import { directionBetween, initialState, view, type State } from './app'
 
 /**
  * `updateStateWithViewTransition` behaves like `updateState` under ctrl-fx/testing: the fake
@@ -58,11 +58,11 @@ describe('navigating', () => {
   })
 
   it('pushes the destination when a link is clicked', () => {
-    // `link()` defers its pushState by a tick, hence advanceTime. The harness
-    // records the navigation but does not re-dispatch 'locationchange', so the
-    // route change itself is browser behaviour and cannot complete here --
-    // which is why the direction logic is unit-tested above rather than driven
-    // through a click.
+    // The link is an `anchor_`, whose handler defers its pushState by a tick,
+    // hence advanceTime. The harness records the navigation but does not
+    // re-dispatch 'locationchange', so the route change itself is browser
+    // behaviour and cannot complete here -- which is why the direction logic is
+    // unit-tested above rather than driven through a click.
     const after = testApplication(view, onTheList).run(
       click(one('a[href=/12-view-transitions/items/ash]')),
       advanceTime(1),
@@ -71,5 +71,20 @@ describe('navigating', () => {
     expect(
       after.data.navigation.locationHistory.map(l => l.path.format()),
     ).toEqual(['/12-view-transitions/items/ash'])
+  })
+
+  it('leaves a ctrl-click to the browser, so the link opens in a new tab', () => {
+    const after = testApplication(view, onTheList).run(
+      click(one('a[href=/12-view-transitions/items/ash]'), { ctrlKey: true }),
+      advanceTime(1),
+    )
+
+    expect(after.data.navigation.locationHistory).toEqual([])
+  })
+
+  it('starts on the 404 route when the URL is not under the base path', () => {
+    // The harness's location is the root, which is outside '/12-view-transitions'.
+    const t = testApplication(view, initialState)
+    expect(t.state.route).toEqual({ _tag: 'notFound' })
   })
 })

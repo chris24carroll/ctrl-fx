@@ -1,4 +1,4 @@
-import { clipboardError, type ClipboardError } from '../clipboard'
+import { clipboardError, type ClipboardError } from '../effects/clipboard'
 import { failure, success, type Result } from '../utils/result'
 
 export function writeClipboard(
@@ -38,6 +38,9 @@ function toClipboardError(err: unknown): ClipboardError {
   } else if (err instanceof Error) {
     return clipboardError('UnexpectedError', err.message)
   } else {
-    return clipboardError('UnexpectedError', `Unexpected clipboard error: ${err}`)
+    return clipboardError(
+      'UnexpectedError',
+      `Unexpected clipboard error: ${err}`,
+    )
   }
 }

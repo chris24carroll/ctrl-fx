@@ -7,13 +7,11 @@ import { makeEffects, resultT } from 'ctrl-fx/effects'
 type Post = { id: number; title: string; body: string }
 
 type State =
-  | { _tag: 'idle' }
-  | { _tag: 'loading' }
-  | { _tag: 'loaded'; posts: Post[] }
+  { _tag: 'idle' } | { _tag: 'loading' } | { _tag: 'loaded'; posts: Post[] }
 
 // --- DOM and effects ---
 
-const { div_, ul_, li_, p_, button_ } = makeDom<State, never>()
+const { div, ul, li, p, button } = makeDom<State, never>()
 const { updateState, getJson, alert } = makeEffects<State, never>()
 
 // --- Effects ---
@@ -41,13 +39,13 @@ const loadPosts = updateState(state => ({ ...state, _tag: 'loading' })).and(
 const view = (state: State) => {
   switch (state._tag) {
     case 'idle':
-      return div_(button_('Load Posts').onClick(loadPosts))
+      return div(button('Load Posts').on('click', loadPosts))
     case 'loading':
-      return div_(p_('Loading…'))
+      return div(p('Loading…'))
     case 'loaded':
-      return div_(
-        button_('Reload').onClick(loadPosts),
-        ul_(...state.posts.map(post => li_(p_(post.title), p_(post.body)))),
+      return div(
+        button('Reload').on('click', loadPosts),
+        ul(...state.posts.map(post => li(p(post.title), p(post.body)))),
       )
   }
 }

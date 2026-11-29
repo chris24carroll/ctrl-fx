@@ -1,35 +1,26 @@
-export type NodeId = {
-  _tag: 'node_id'
-  value: string
-  eq(that: NodeId): boolean
-}
+/**
+ * A stable identity for a node across renders.
+ *
+ * The differ needs to tell "the same node, changed" from "a different node in
+ * the same position". Position alone can't do that once a list reorders, so a
+ * node may carry an id the differ matches on instead.
+ */
+export type NodeId = { readonly value: string; eq(other: NodeId): boolean }
 
 export function nodeId(value: string): NodeId {
   return {
-    _tag: 'node_id',
     value,
-    eq(that: NodeId): boolean {
-      return this.value === that.value
+    eq(other: NodeId) {
+      return this.value === other.value
     },
   }
 }
 
 export function isNodeId(value: unknown): value is NodeId {
-  if (value) {
-    if (typeof value === 'object') {
-      if (Object.prototype.hasOwnProperty.call(value, '_tag')) {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const tag = (value as { _tag: any })['_tag']
-        if (tag) {
-          return tag === 'node_id'
-        }
-      }
-    }
-  }
-  return false
-}
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-export function findNodeId(items: any[]): NodeId | undefined {
-  return items.find(isNodeId)
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof (value as NodeId).value === 'string' &&
+    typeof (value as NodeId).eq === 'function'
+  )
 }

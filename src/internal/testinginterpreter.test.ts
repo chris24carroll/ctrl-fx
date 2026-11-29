@@ -1,8 +1,15 @@
 import { describe, expect, it } from 'vitest'
-import { makeDom } from '../dom'
+import { id, makeDom } from '../dom/index'
 import { makeEffects, scheduleTask, taskId } from '../effects'
-import { ResponseBody, type HttpResponse } from '../net'
-import { advanceTime, click, one, receiveBroadcast, testApplication, type TestConfig } from '../testing'
+import { ResponseBody, type HttpResponse } from '../effects/http'
+import {
+  advanceTime,
+  click,
+  one,
+  receiveBroadcast,
+  testApplication,
+  type TestConfig,
+} from '../testing'
 import { failure, success } from '../utils/result'
 
 type State =
@@ -10,7 +17,7 @@ type State =
   | { tag: 'done'; status: number; body: string }
   | { tag: 'failed'; message: string }
 
-const { div_, button_, p_ } = makeDom<State, never>()
+const { div, button, p } = makeDom<State, never>()
 const { makeHttpRequest, updateState } = makeEffects<State, never>()
 
 function jsonBody(json: unknown): ResponseBody {
@@ -41,9 +48,9 @@ const load = makeHttpRequest({
 })
 
 const view = (state: State) =>
-  div_(
-    button_('Load').onClick(load),
-    p_(
+  div(
+    button('Load').on('click', load),
+    p(
       state.tag === 'done'
         ? `status:${state.status}:${state.body}`
         : state.tag === 'failed'
@@ -62,19 +69,16 @@ function baseConfig(handler: TestConfig['http']['handler']): TestConfig {
 
 describe('MakeHttpRequest in the test interpreter', () => {
   it('resolves a scripted 2xx response, exposing status and body', () => {
-    const config = baseConfig(
-      (): ReturnType<TestConfig['http']['handler']> =>
-        success({
-          status: 200,
-          headers: { 'content-type': 'application/json' },
-          body: jsonBody({ ok: true }),
-        } satisfies HttpResponse),
+    const config = baseConfig((): ReturnType<TestConfig['http']['handler']> =>
+      success({
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+        body: jsonBody({ ok: true }),
+      } satisfies HttpResponse),
     )
     const app = testApplication<State>(view, { tag: 'idle' }, config)
     const after = app.run(click(one('button')))
-    expect(after.findOne('p').childNodes[0]).toBe(
-      'status:200:{"ok":true}',
-    )
+    expect(after.findOne('p').childNodes[0]).toBe('status:200:{"ok":true}')
   })
 
   it('exposes a non-2xx status instead of silently treating it as failure', () => {
@@ -152,11 +156,16 @@ describe('TestConfig propagation into deferred effects', () => {
         body: jsonBody({ ok: true }),
       } satisfies HttpResponse),
     )
-    const scheduledLoad = scheduleTask(load, 100, undefined, taskId('scheduled-load')).void()
+    const scheduledLoad = scheduleTask(
+      load,
+      100,
+      undefined,
+      taskId('scheduled-load'),
+    ).void()
     const scheduledView = (state: State) =>
-      div_(
-        button_('Schedule').onClick(scheduledLoad),
-        p_(
+      div(
+        button('Schedule').on('click', scheduledLoad),
+        p(
           state.tag === 'done'
             ? `status:${state.status}:${state.body}`
             : state.tag === 'failed'
@@ -178,11 +187,15 @@ describe('TestConfig propagation into deferred effects', () => {
       } satisfies HttpResponse),
     )
     const { subscribeToBroadcastChannel } = makeEffects<State, never>()
-    const subscribed = subscribeToBroadcastChannel('chan', () => load, taskId('sub')).void()
+    const subscribed = subscribeToBroadcastChannel(
+      'chan',
+      () => load,
+      taskId('sub'),
+    ).void()
     const broadcastView = (state: State) =>
-      div_(
-        button_('Subscribe').onClick(subscribed),
-        p_(
+      div(
+        button('Subscribe').on('click', subscribed),
+        p(
           state.tag === 'done'
             ? `status:${state.status}:${state.body}`
             : state.tag === 'failed'
@@ -193,5 +206,52 @@ describe('TestConfig propagation into deferred effects', () => {
     const app = testApplication<State>(broadcastView, { tag: 'idle' }, config)
     const after = app.run(click(one('button')), receiveBroadcast('chan', {}))
     expect(after.findOne('p').childNodes[0]).toBe('status:200:{"ok":true}')
+  })
+})
+
+/**
+ * The pair to `dominterpreterbroadcast.test.ts`. Two interpreters switch on
+ * the same operation, and a rule about one of them is only worth anything if
+ * both are held to it -- re-subscribing under an existing task id replaces the
+ * subscription rather than adding a second.
+ */
+describe('re-subscribing to a broadcast channel replaces the subscription', () => {
+  type Counted = { seen: readonly string[] }
+
+  const dom = makeDom<Counted, never>()
+  const fx = makeEffects<Counted, never>()
+
+  const FIXED = taskId('sub')
+  const record = (message: unknown) =>
+    fx.updateState(s => ({ ...s, seen: [...s.seen, String(message)] }))
+
+  const view = (state: Counted) =>
+    dom.div(
+      dom
+        .button(id('subscribe'))('subscribe')
+        .on(
+          'click',
+          fx.subscribeToBroadcastChannel('chan', record, FIXED).void(),
+        ),
+      dom.p(`seen:${state.seen.join(',')}`),
+    )
+
+  const start = () => testApplication<Counted>(view, { seen: [] })
+
+  it('delivers once after one subscribe', () => {
+    const after = start().run(
+      click(one('#subscribe')),
+      receiveBroadcast('chan', 'hello'),
+    )
+    expect(after.state.seen).toEqual(['hello'])
+  })
+
+  it('still delivers once after subscribing twice under the same id', () => {
+    const after = start().run(
+      click(one('#subscribe')),
+      click(one('#subscribe')),
+      receiveBroadcast('chan', 'hello'),
+    )
+    expect(after.state.seen).toEqual(['hello'])
   })
 })

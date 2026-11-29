@@ -1,10 +1,11 @@
-import { componentPath, type ComponentPath } from '.'
+import { componentPath, type ComponentPath } from './componentpath'
 import type { Attr, Prop } from '../dom/attrs'
-import type { Component, ComponentEventListener } from '../dom/components'
-import type { ContainerListener, EventListener } from '../dom/events'
+import type { Component } from '../dom/components'
+import type { ContainerListener, Listener } from '../dom/events'
 import type { NodeId } from '../dom/nodeid'
 import type { View } from '../dom/views'
-import { exhaustivenessCheck } from '../utils'
+import type { Effect } from '../effects'
+import { exhaustivenessCheck } from '../utils/assert'
 import type {
   RealDocument,
   RealElement,
@@ -18,10 +19,7 @@ export type ComponentState =
   | { _type: 'Ready'; value: any }
 
 export type InternalNode =
-  | InternalTextNode
-  | InternalElementNode
-  | ComponentNode
-  | ViewNode
+  InternalTextNode | InternalElementNode | ComponentNode | ViewNode
 
 export type RootNode = {
   _type: 'RootNode'
@@ -65,7 +63,7 @@ export type InternalElementNode = {
   nodeId?: NodeId
   attrs: readonly Attr[]
   props: readonly Prop[]
-  eventListeners: readonly EventListener<unknown, unknown>[]
+  eventListeners: readonly Listener<unknown, unknown>[]
   prevSibling?: InternalNode
   nextSibling?: InternalNode
   parent?: ParentNode
@@ -89,12 +87,10 @@ export type ComponentNode = {
    * rendered. Only the first render queues onRender effects.
    */
   hasRendered: boolean
+  /** Window and document events this component asked to hear about. */
   containerListeners: readonly ContainerListener<unknown, unknown>[]
-  componentEventListeners: readonly ComponentEventListener<
-    unknown,
-    unknown,
-    unknown
-  >[]
+  /** What the parent wants done when this component fires an event. */
+  onEvent: readonly ((event: unknown) => Effect<unknown, unknown, void>)[]
   prevSibling?: InternalNode
   nextSibling?: InternalNode
   parent?: ParentNode | RootNode
@@ -116,7 +112,7 @@ export function componentNode(
     state: { _type: 'Uninitialized' },
     hasRendered: false,
     containerListeners: [],
-    componentEventListeners: [],
+    onEvent: [],
     before(node: InternalNode) {
       moveNodeNextTo(node, this, 'left')
     },
@@ -135,8 +131,7 @@ export function componentNode(
 export type ViewNode = {
   readonly _type: 'ViewNode'
   readonly nodeId: NodeId
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  params: any
+  params: unknown
   containerListeners: readonly ContainerListener<unknown, unknown>[]
   prevSibling?: InternalNode
   nextSibling?: InternalNode
@@ -148,7 +143,7 @@ export type ViewNode = {
   append(node: InternalNode): void
 }
 
-export function viewNode(view: View<unknown, unknown, unknown>): ViewNode {
+export function viewNode(view: View<unknown, unknown>): ViewNode {
   return {
     _type: 'ViewNode',
     nodeId: view.nodeId,
@@ -213,7 +208,7 @@ export function internalElementNode(
   namespace: string | undefined,
   nodeId: NodeId | undefined,
   attrs: readonly Attr[],
-  eventListeners: readonly EventListener<unknown, unknown>[],
+  eventListeners: readonly Listener<unknown, unknown>[],
   props: readonly Prop[] = [],
 ): InternalElementNode {
   const realNode = createRealElement(document, tag, namespace)
@@ -686,13 +681,26 @@ export function updateProps(
   node.props.forEach(oldProp => {
     if (!newPropsMap.has(oldProp.name)) {
       ;(node.realNode as unknown as Record<string, unknown>)[oldProp.name] =
-        undefined
+        emptyValueFor(oldProp.value)
     }
   })
   newProps.forEach(p => {
     ;(node.realNode as unknown as Record<string, unknown>)[p.name] = p.value
   })
   node.props = newProps
+}
+
+/**
+ * What a cleared prop resets to, typed from the value it is replacing rather
+ * than assigned `undefined` directly -- a real property is typed by its IDL
+ * attribute, so `undefined` coerces instead of clearing: `input.value =
+ * undefined` reads back as the string `"undefined"`, not `''`.
+ */
+function emptyValueFor(oldValue: unknown): unknown {
+  if (typeof oldValue === 'boolean') return false
+  if (typeof oldValue === 'number') return 0
+  if (typeof oldValue === 'string') return ''
+  return undefined
 }
 
 export function closestComponentPath(

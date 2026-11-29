@@ -5,11 +5,10 @@
     "moduleResolution": "bundler",
     "paths": {
       "ctrl-fx": ["./src/index.ts"],
-      "ctrl-fx/db": ["./src/db/index.ts"],
+      "ctrl-fx/db": ["./src/effects/db/index.ts"],
       "ctrl-fx/dom": ["./src/dom/index.ts"],
-      "ctrl-fx/effects": ["./src/effects.ts"],
-      "ctrl-fx/router": ["./src/router.ts"],
-      "ctrl-fx/svg": ["./src/svg.ts"],
+      "ctrl-fx/effects": ["./src/effects/index.ts"],
+      "ctrl-fx/extras": ["./src/extras/index.ts"],
       "ctrl-fx/testing": ["./src/testing.ts"],
       "ctrl-fx/webcomponent": ["./src/webcomponent.ts"]
     },

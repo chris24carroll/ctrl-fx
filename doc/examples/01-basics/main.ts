@@ -9,7 +9,7 @@ import { makeEffects } from 'ctrl-fx/effects'
 // application state type, and `never` for the Event type, since this is a top
 // level application and won't be firing any events upward in the component
 // tree.
-const { button_, div_, p_ } = makeDom<number, never>()
+const { button, div, p } = makeDom<number, never>()
 
 // Same thing for the effects we'll use, we pass the application state type and
 // event type to `makeEffects()` to import versions of the Effects that are
@@ -20,12 +20,15 @@ const { updateState } = makeEffects<number, never>()
 // view that displays it, and allows more clicks by attaching the `updateState`
 // effect to the button.
 const application = (count: number) =>
-  div_(
-    p_(`Click count: ${count}`),
-    button_('Click Me').onClick(updateState(count => count + 1)),
+  div(
+    p(`Click count: ${count}`),
+    button('Click Me').on(
+      'click',
+      updateState(count => count + 1),
+    ),
   )
 
-// This creates a ComopnentManager, which manages application state and
+// This creates a ComponentManager, which manages application state and
 // re-renders the view whenever state changes. We pass it our application and
 // the initial state of 0
 manageApplication(application, 0)

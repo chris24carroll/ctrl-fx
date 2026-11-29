@@ -11,10 +11,11 @@ interpreter reads these data structures and actually performs the effects. A
 different interpreter is used for testing, where the state of the world can be
 specified and inspected by the application author.
 
-State is managed by the framework. Unlike Elm, there is no top-level update
-function, updating state is itself an effect.
+State is managed by the framework. Unlike Elm there is no top-level update
+function. Updating state is itself an effect.
 
-An application is a function that takes state and returns a virtual DOM.
+An application is essentially a function that takes state and returns a virtual
+DOM.
 
 ## A very minimal example
 
@@ -30,7 +31,7 @@ import { makeEffects } from 'ctrl-fx/effects'
 // application state type, and `never` for the Event type, since this is a top
 // level application and won't be firing any events upward in the component
 // tree.
-const { button_, div_, p_ } = makeDom<number, never>()
+const { button, div, p } = makeDom<number, never>()
 
 // Same thing for the effects we'll use, we pass the application state type and
 // event type to `makeEffects()` to import versions of the Effects that are
@@ -41,14 +42,17 @@ const { updateState } = makeEffects<number, never>()
 // view that displays it, and allows more clicks by attaching the `updateState`
 // effect to the button.
 const application = (count: number) =>
-  div_(
-    p_(`Click count: ${count}`),
-    button_('Click Me').onClick(updateState(count => count + 1)),
+  div(
+    p(`Click count: ${count}`),
+    button('Click Me').on(
+      'click',
+      updateState(count => count + 1),
+    ),
   )
 
 // The manageApplication() function creates a ComponentManager that will manage
-//  application state. Whenever application state changes, the view is
-// re-rendered application the DOM is updated.  This function takes our
+// application state. Whenever the application state changes, the view is
+// re-rendered and the DOM is updated. In this example, the function takes our
 // application and the initial state of 0.
 manageApplication(application, 0)
 ```
@@ -64,7 +68,7 @@ Here's a quick example.
 
 ```typescript
 import { describe, expect, it } from 'vitest'
-import { makeDom, typeAttr } from 'ctrl-fx/dom'
+import { attr, makeDom } from 'ctrl-fx/dom'
 import { makeEffects } from 'ctrl-fx/effects'
 import { click, one, testApplication, textInput } from 'ctrl-fx/testing'
 
@@ -72,7 +76,7 @@ type State = string
 
 // `_` is a fragment helper — it groups children without adding a DOM wrapper
 // element.
-const { _, button_, input, p_ } = makeDom<State, never>()
+const { _, button, input, p } = makeDom<State, never>()
 
 const { alert, getState, updateState } = makeEffects<State, never>()
 
@@ -80,11 +84,12 @@ const { alert, getState, updateState } = makeEffects<State, never>()
 // button is clicked. The text field updates state on each keystroke.
 const application = (state: State) =>
   _(
-    p_('Name'),
-    input(typeAttr('text'))
+    p('Name'),
+    input(attr('type', 'text'))
       .prop('value', state)
-      .onTextInput(textState => updateState(_prev => textState.value)),
-    button_('Say Hello').onClick(
+      .on('input', textState => updateState(_prev => textState.value)),
+    button('Say Hello').on(
+      'click',
       getState().flatMap(state => alert(`Hello, ${state}`)),
     ),
   )
@@ -124,6 +129,13 @@ To add ctrl-fx to an existing project:
 ```sh
 npm install ctrl-fx
 ```
+
+Ctrl-fx is published as an ESM-only package--it has no CommonJS build, so
+`require('ctrl-fx')` won't work. Use `import` (or dynamic `import()`) instead.
+
+Make sure `moduleResolution` in your `tsconfig.json` is set to `"bundler"`, 
+`"node16"`, or `"nodenext"`. The older `"node"` setting doesn't understand this
+package's subpath exports and they will be reported as missing.
 
 ## Learn more
 

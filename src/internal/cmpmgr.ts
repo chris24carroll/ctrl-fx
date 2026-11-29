@@ -1,15 +1,18 @@
-import { componentPath, type ComponentPath } from ".";
-import { foldNode, type Node } from "../dom";
-import { getId } from "../dom/attrs";
-import { type Component } from "../dom/components";
-import { nodeId } from "../dom/nodeid";
-import type { Effect } from "../effects";
-import { eq, exhaustivenessCheck } from "../utils";
-import { EventManager } from "./eventmgr";
-import type { Interpreter, SetStateOptions } from "./interpreter";
-import type { RealDocument, RealElement, RealWindow } from "./realdom";
-import type { StyleRegistry } from "./styleregistry";
-import { TaskRegistry } from "./taskreg";
+import { componentPath, type ComponentPath } from './componentpath'
+import type { Node } from '../dom/node'
+import { containerDecoders, type ContainerListener } from '../dom/events'
+import { getId } from '../dom/attrs'
+import { type Component } from '../dom/components'
+import type { NodeGroup } from '../dom/views'
+import { nodeId } from '../dom/nodeid'
+import type { Effect } from '../effects'
+import { eq } from '../utils/object'
+import { exhaustivenessCheck } from '../utils/assert'
+import { EventManager } from './eventmgr'
+import type { Interpreter, SetStateOptions } from './interpreter'
+import type { RealDocument, RealElement, RealWindow } from './realdom'
+import type { StyleRegistry } from './styleregistry'
+import { TaskRegistry } from './taskreg'
 import {
   closestComponentPath,
   componentNode,
@@ -28,7 +31,35 @@ import {
   type ParentNode,
   type RootNode,
   type ViewNode,
-} from "./vdom";
+} from './vdom'
+
+/**
+ * The optional wiring a caller may hand a `ComponentManager`.
+ *
+ * Named rather than positional because both are rare and unrelated: a caller
+ * that wants the second should not have to say anything about the first.
+ */
+export type ComponentManagerOptions<Event> = {
+  /**
+   * Where an event fired by the *root* component goes.
+   *
+   * Events are delivered by walking up to the parent component and running
+   * its `onEvent` listeners, and the root has no parent. `manageApplication`
+   * types the root's Event as `never`, so there is nothing to deliver and it
+   * passes none of this; a component mounted as a custom element has a real
+   * Event type, and `defineWebComponent` passes a sink that re-dispatches it
+   * as a DOM `CustomEvent`. Without one, a root event is discarded.
+   */
+  readonly onRootEvent?: (event: Event) => void
+  /**
+   * Paths already mounted -- and already past their `onRender` effects -- by
+   * an earlier, unrelated `ComponentManager`. A prior `.run()` in
+   * ctrl-fx/testing mounts a fresh manager each time but wants `onRender` to
+   * behave as if the tree had persisted. Real first-time mounts are
+   * unaffected.
+   */
+  readonly alreadyMountedPaths?: ReadonlySet<string>
+}
 
 export function manageComponent<State, Params, Event>(
   component: Component<State, Params, Event>,
@@ -36,12 +67,12 @@ export function manageComponent<State, Params, Event>(
   window: RealWindow,
   interpreter: Interpreter,
   styleRegistry: StyleRegistry,
-): { dispatchEffect: (effect: Effect<State, Event, void>) => void } {
-  const mountNode = window.document.getElementById(mountId);
+): { runEffect: (effect: Effect<State, Event, void>) => void } {
+  const mountNode = window.document.getElementById(mountId)
   if (!mountNode) {
     throw new Error(
       `Cannot attach component tree. Root node with id ${mountId} not found`,
-    );
+    )
   }
   const mgr = new ComponentManager(
     component as Component<unknown, unknown, unknown>,
@@ -49,23 +80,50 @@ export function manageComponent<State, Params, Event>(
     window,
     interpreter,
     styleRegistry,
-  );
+  )
   return {
-    dispatchEffect: (effect) =>
-      mgr.dispatchEffect(effect as Effect<unknown, unknown, void>),
-  };
+    runEffect: effect =>
+      mgr.runEffect(effect as Effect<unknown, unknown, void>),
+  }
+}
+
+/**
+ * Splits a node group's registrations into the ones the event manager attaches
+ * to the DOM and the effects to run once, on first mount.
+ *
+ * Keyed off the table's `target` rather than the event's name, so a second
+ * lifecycle entry needs no change here.
+ */
+function partitionListeners(
+  listeners: readonly ContainerListener<unknown, unknown>[],
+): {
+  mountEffects: Effect<unknown, unknown, void>[]
+  domListeners: ContainerListener<unknown, unknown>[]
+} {
+  const mountEffects: Effect<unknown, unknown, void>[] = []
+  const domListeners: ContainerListener<unknown, unknown>[] = []
+
+  for (const listener of listeners) {
+    if (containerDecoders[listener.type].target === 'lifecycle') {
+      mountEffects.push(listener.handler as Effect<unknown, unknown, void>)
+    } else {
+      domListeners.push(listener)
+    }
+  }
+
+  return { mountEffects, domListeners }
 }
 
 export class ComponentManager {
-  private rootCompPath: ComponentPath;
+  private rootCompPath: ComponentPath
 
   private components: {
-    [key: string]: ComponentNode;
-  } = {};
+    [key: string]: ComponentNode
+  } = {}
 
   private removedComponents: {
-    [key: string]: ComponentNode;
-  } = {};
+    [key: string]: ComponentNode
+  } = {}
 
   // Mirrors `components` but for view()/fixedView() subtrees, which have no
   // state of their own but still need stable identity so their onRender
@@ -74,26 +132,28 @@ export class ComponentManager {
   // Keyed the same way as components: nodeId + enclosing *component* path
   // (nesting through another view doesn't add a path segment).
   private views: {
-    [key: string]: ViewNode;
-  } = {};
+    [key: string]: ViewNode
+  } = {}
 
-  private addedComponents: ComponentPath[] = [];
+  private addedComponents: ComponentPath[] = []
+
+  // The keys `whenChanged` effects last ran for, by the path of the view or
+  // component whose group registered them, one per registration in order.
+  private watchedKeys: { [path: string]: readonly unknown[] } = {}
 
   private pendingRenderEffects: {
-    path: ComponentPath;
-    effects: readonly Effect<unknown, unknown, void>[];
-  }[] = [];
+    path: ComponentPath
+    effects: readonly Effect<unknown, unknown, void>[]
+  }[] = []
 
-  private interpreter: Interpreter;
+  private interpreter: Interpreter
 
-  private window: RealWindow;
-  private document: RealDocument;
+  private window: RealWindow
+  private document: RealDocument
 
-  private eventManager: EventManager;
-  private taskRegistry: TaskRegistry = new TaskRegistry();
-  private styleRegistry: StyleRegistry;
-
-  private onRootEvent: ((event: unknown) => void) | undefined;
+  private eventManager: EventManager
+  private taskRegistry: TaskRegistry = new TaskRegistry()
+  private styleRegistry: StyleRegistry
 
   // The commit seam. A commit is normally synchronous with the state update
   // that caused it; `updateStateWithViewTransition` breaks that apart, because
@@ -103,24 +163,17 @@ export class ComponentManager {
   // `commitDepth` is >0 while a commit is running, so renders raised from
   // inside one -- a child's initialState, an onRender effect, the transition
   // callback itself -- join it instead of opening another.
-  private commitDepth = 0;
-  // A transition callback is scheduled but hasn't run yet. Covers only that
-  // window, not the animation that follows: an update arriving mid-animation
-  // should start a fresh transition and let the browser skip the old one,
-  // which is what rapid navigation wants.
-  private transitionPending = false;
-  // Paths whose DOM is waiting on that callback, in the order their updates
-  // arrived. Coalescing: a burst of updates animates once, committed from the
-  // latest state.
-  private dirtyPaths: Map<string, ComponentPath> = new Map();
+  private commitDepth = 0
+  // The path whose commit a scheduled transition callback is going to run,
+  // while that callback is still pending. Covers only that window, not the
+  // animation that follows: an update arriving mid-animation starts a fresh
+  // transition and lets the browser skip the old one, which is what rapid
+  // navigation wants.
+  private pendingTransitionPath: string | undefined
 
-  // Paths that were already mounted (and had their onRender effects fired)
-  // by some earlier, unrelated ComponentManager instance -- e.g. a prior
-  // `.run()` call in ctrl-fx/testing, which mounts a fresh ComponentManager
-  // each time but wants onRender to still behave as if the component tree
-  // had persisted. Suppresses re-queueing onRender effects for those paths
-  // without affecting real first-time mounts.
-  private alreadyMountedPaths: ReadonlySet<string>;
+  // See ComponentManagerOptions for what these two are for.
+  private alreadyMountedPaths: ReadonlySet<string>
+  private onRootEvent: ((event: unknown) => void) | undefined
 
   constructor(
     component: Component<unknown, unknown, unknown>,
@@ -128,115 +181,138 @@ export class ComponentManager {
     window: RealWindow,
     interpreter: Interpreter,
     styleRegistry: StyleRegistry,
-    onRootEvent?: (event: unknown) => void,
-    alreadyMountedPaths?: ReadonlySet<string>,
+    options?: ComponentManagerOptions<unknown>,
   ) {
-    this.window = window;
-    this.document = this.window.document;
-    this.interpreter = interpreter;
-    this.styleRegistry = styleRegistry;
-    this.onRootEvent = onRootEvent;
-    this.alreadyMountedPaths = alreadyMountedPaths ?? new Set();
+    this.window = window
+    this.document = this.window.document
+    this.interpreter = interpreter
+    this.styleRegistry = styleRegistry
+    this.alreadyMountedPaths = options?.alreadyMountedPaths ?? new Set()
+    this.onRootEvent = options?.onRootEvent
 
     this.eventManager = new EventManager(
       this.window,
       (effect, node, onResult) => {
-        const componentPath = closestComponentPath(node);
+        const componentPath = closestComponentPath(node)
         if (componentPath) {
-          this.runEffect(effect, componentPath, onResult);
+          this.runEffect(effect, componentPath, onResult)
         }
       },
-    );
+    )
 
-    const rootCompPath = componentPath(nodeId("__root_component"));
-    this.rootCompPath = rootCompPath;
+    const rootCompPath = componentPath(nodeId('__root_component'))
+    this.rootCompPath = rootCompPath
 
-    const compNode = componentNode(component, rootCompPath.nodeId);
+    const compNode = componentNode(component, rootCompPath.nodeId)
 
-    const root: RootNode = rootNode(mountNode);
-    root.append(compNode);
+    const root: RootNode = rootNode(mountNode)
+    root.append(compNode)
     this.components[componentPath(compNode.nodeId, undefined).format()] =
-      compNode;
+      compNode
 
-    this.injectComponentCss(component);
+    this.injectComponentCss(component)
 
-    const initStateEffect = component.initialState(component.params);
+    this.initialiseComponent(component, rootCompPath)
+  }
 
-    this.runEffect(initStateEffect, rootCompPath, (state) => {
-      this.renderComponent(rootCompPath, state);
-    });
+  /** Runs a component's `initialState` effect and renders the result. */
+  private initialiseComponent(
+    component: Component<unknown, unknown, unknown>,
+    path: ComponentPath,
+  ): void {
+    this.runEffect(component.initialState(component.params), path, state => {
+      this.renderComponent(path, state)
+    })
   }
 
   private injectComponentCss(
     component: Component<unknown, unknown, unknown>,
   ): void {
-    if (!component.css) return;
+    if (!component.css) return
     const css =
-      typeof component.css === "function"
+      typeof component.css === 'function'
         ? component.css(component.params)
-        : component.css;
-    this.styleRegistry.injectStyle(css);
+        : component.css
+    this.styleRegistry.injectStyle(css)
   }
 
   getRootState(): ComponentState {
     return (
       this.components[this.rootCompPath.format()]?.state ?? {
-        _type: "Uninitialized",
+        _type: 'Uninitialized',
       }
-    );
+    )
   }
 
   /** Paths of components (past their initial render) and views currently mounted. */
   getMountedPaths(): ReadonlySet<string> {
     const componentPaths = Object.entries(this.components)
       .filter(([, node]) => node.hasRendered)
-      .map(([path]) => path);
-    return new Set([...componentPaths, ...Object.keys(this.views)]);
-  }
-
-  dispatchEffect(effect: Effect<unknown, unknown, void>): void {
-    this.runEffect(effect, this.rootCompPath, () => {});
+      .map(([path]) => path)
+    return new Set([...componentPaths, ...Object.keys(this.views)])
   }
 
   destroy(): void {
-    this.taskRegistry.cancelAll();
+    this.taskRegistry.cancelAll()
   }
 
-  private runEffect<A>(
+  /**
+   * Runs an effect in the context of a component: state reads and writes go
+   * to that component, and an event it fires goes to that component's parent.
+   * Defaults to the root, which is how a caller outside the framework runs
+   * one.
+   */
+  runEffect<A>(
     effect: Effect<unknown, unknown, A>,
-    componentPath: ComponentPath,
-    f: (a: A) => void,
+    componentPath: ComponentPath = this.rootCompPath,
+    f: (a: A) => void = () => {},
   ): void {
-    // eslint-disable-next-line @typescript-eslint/no-this-alias
-    const that = this;
     this.interpreter(
       effect,
       {
         onComplete: f,
-        onFireEvent: (event) => {
-          const component = this.components[componentPath.format()];
+        onFireEvent: event => {
+          const component = this.components[componentPath.format()]
           if (component) {
-            const parentCompPath = componentPath.parentComponentPath;
+            const parentCompPath = componentPath.parentComponentPath
             if (parentCompPath) {
-              component.componentEventListeners.forEach((listener) => {
-                const effect = listener(event);
-                this.runEffect(effect, parentCompPath, () => {});
-              });
+              component.onEvent.forEach(listener => {
+                const effect = listener(event)
+                this.runEffect(effect, parentCompPath)
+              })
             } else {
-              this.onRootEvent?.(event);
+              this.onRootEvent?.(event)
             }
           }
         },
         getState: () => {
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          return (that.components[componentPath.format()].state as any).value;
+          return (this.components[componentPath.format()].state as any).value
         },
         setState: (state: unknown, options?: SetStateOptions) => {
-          that.renderComponent(componentPath, state, options);
+          this.renderComponent(componentPath, state, options)
+        },
+        afterCommit: effect => {
+          // A commit is running or is waiting on a transition callback, so the
+          // DOM does not match the state yet. Join the list the commit flushes
+          // when it finishes.
+          if (
+            this.commitDepth > 0 ||
+            this.pendingTransitionPath !== undefined
+          ) {
+            this.pendingRenderEffects.push({
+              path: componentPath,
+              effects: [effect],
+            })
+            return
+          }
+          // Nothing is pending, so every state change so far has already been
+          // committed and the DOM is current.
+          this.runEffect(effect, componentPath)
         },
       },
       this.taskRegistry,
-    );
+    )
   }
 
   /**
@@ -250,138 +326,187 @@ export class ComponentManager {
     state: any,
     options?: SetStateOptions,
   ): void {
-    const component = this.components[componentPath.format()];
+    const component = this.components[componentPath.format()]
     if (!component) {
-      return;
+      return
     }
 
     // if state hasn't changed, nothing to do. Still correct once commits can
     // be deferred: after the assignment below, an equal value means a render
     // for it is already queued or already done.
-    if (component.state._type === "Ready" && eq(component.state.value, state)) {
-      return;
+    if (component.state._type === 'Ready' && eq(component.state.value, state)) {
+      return
     }
 
     // Synchronous even when the commit is not. getState and the rest of the
     // effect chain must never see a stale value; it is only the DOM that is
     // allowed to lag, and only until the transition callback runs.
-    component.state = { _type: "Ready", value: state };
+    component.state = { _type: 'Ready', value: state }
 
     if (this.commitDepth > 0) {
-      this.commit(componentPath);
-      return;
+      this.commit(componentPath)
+      return
     }
 
-    if (this.transitionPending) {
-      this.dirtyPaths.set(componentPath.format(), componentPath);
-      return;
+    if (this.pendingTransitionPath !== undefined) {
+      // The pending callback renders this path from whatever the state is by
+      // then, so committing now would only put the change into the snapshot
+      // the browser is about to take as the "before" -- animating nothing.
+      if (this.pendingTransitionPath === componentPath.format()) {
+        return
+      }
+      // A different component. It has to commit, and it cannot join the
+      // pending callback: that callback re-renders one path, and a parent's
+      // diff stops at a component whose params are unchanged. Committing now
+      // means the change lands in the old snapshot and appears rather than
+      // animates.
+      this.commit(componentPath)
+      return
     }
 
-    const startViewTransition = this.document.startViewTransition;
+    const startViewTransition = this.document.startViewTransition
     // Never on the initial mount: there is no old view to snapshot, so the
     // whole tree would animate in from nothing.
     if (options?.transition && startViewTransition && component.hasRendered) {
-      this.transitionPending = true;
-      this.dirtyPaths.set(componentPath.format(), componentPath);
-      startViewTransition.call(this.document, () => this.flushTransition());
-      return;
+      this.pendingTransitionPath = componentPath.format()
+      startViewTransition.call(this.document, () =>
+        this.flushTransition(componentPath),
+      )
+      return
     }
 
-    this.commit(componentPath);
+    this.commit(componentPath)
   }
 
   private commit(componentPath: ComponentPath): void {
-    this.commitDepth++;
+    this.commitDepth++
     try {
-      this.commitRender(componentPath);
+      this.commitRender(componentPath)
     } finally {
-      this.commitDepth--;
+      this.commitDepth--
     }
   }
 
-  /** Runs the commits that were waiting on a view transition's callback. */
-  private flushTransition(): void {
-    this.transitionPending = false;
-    const paths = [...this.dirtyPaths.values()];
-    this.dirtyPaths.clear();
+  /** Runs the commit that was waiting on a view transition's callback. */
+  private flushTransition(componentPath: ComponentPath): void {
+    this.pendingTransitionPath = undefined
     try {
-      paths.forEach((path) => {
-        // An earlier commit in this same flush may have removed the component
-        // a later path points at.
-        if (this.components[path.format()]) {
-          this.commit(path);
-        }
-      });
+      // The component may have been removed while the callback was pending.
+      if (this.components[componentPath.format()]) {
+        this.commit(componentPath)
+      }
     } catch (e) {
       // Surface where a synchronous render error surfaces today -- via
       // window.onerror -- rather than as an unhandled rejection of the
       // transition's updateCallbackDone, which is a much quieter channel.
       setTimeout(() => {
-        throw e;
-      });
+        throw e
+      })
     }
   }
 
-  private commitRender(componentPath: ComponentPath): void {
-    const component = this.components[componentPath.format()];
-    if (!component || component.state._type !== "Ready") {
-      return;
-    }
-    const state = component.state.value;
+  /**
+   * Compares the keys of a group's `whenChanged` registrations with the ones
+   * their effects last ran for, and queues the effects whose key differs, or
+   * that are new. `runIn` is the component the effects run in, which for a
+   * component is itself.
+   *
+   * Like `mount`, the first sight of a path in a manager that was told the
+   * path is already mounted records the keys and runs nothing.
+   */
+  private noteWatches(
+    path: ComponentPath,
+    group: NodeGroup<unknown, unknown>,
+    runIn: ComponentPath = path,
+  ): void {
+    const id = path.format()
+    const previous = this.watchedKeys[id]
+    if (previous === undefined && group.watches.length === 0) return
 
-    const isInitialMount = !component.hasRendered;
-    const wasAlreadyMounted = this.alreadyMountedPaths.has(componentPath.format());
+    const silent = previous === undefined && this.alreadyMountedPaths.has(id)
+    const changed = group.watches.filter(
+      (watch, i) =>
+        i >= (previous?.length ?? 0) || !eq(previous?.[i], watch.key),
+    )
+    this.watchedKeys[id] = group.watches.map(watch => watch.key)
+    if (silent || changed.length === 0) return
+
+    this.pendingRenderEffects.push({
+      path: runIn,
+      effects: changed.map(watch => watch.effect),
+    })
+  }
+
+  private commitRender(componentPath: ComponentPath): void {
+    const component = this.components[componentPath.format()]
+    if (!component || component.state._type !== 'Ready') {
+      return
+    }
+    const state = component.state.value
+
+    const isInitialMount = !component.hasRendered
+    const wasAlreadyMounted = this.alreadyMountedPaths.has(
+      componentPath.format(),
+    )
 
     // Set before the render effects are flushed, not after: an onRender effect
     // that updates state re-enters here for this same path, and would queue
     // its own effects a second time -- forever -- if this still read false.
-    component.hasRendered = true;
+    component.hasRendered = true
 
     const newNodeGroup = component.component.view(
       state,
       component.component.params,
-    );
+    )
 
-    if (isInitialMount && !wasAlreadyMounted && newNodeGroup.renderEffects.length > 0) {
+    const { mountEffects, domListeners } = partitionListeners(
+      newNodeGroup.listeners,
+    )
+
+    if (isInitialMount && !wasAlreadyMounted && mountEffects.length > 0) {
       this.pendingRenderEffects.push({
         path: componentPath,
-        effects: newNodeGroup.renderEffects,
-      });
+        effects: mountEffects,
+      })
     }
 
-    component.containerListeners = newNodeGroup.containerListeners;
+    component.containerListeners = domListeners
+    this.noteWatches(componentPath, newNodeGroup)
 
-    this.eventManager.setContainerListeners(component);
+    this.eventManager.setContainerListeners(component)
 
-    const oldNodes = component.firstChild;
+    const oldNodes = component.firstChild
 
     this.compareNodeSequences(
       oldNodes,
       newNodeGroup.nodes,
       component,
       componentPath,
-    );
+    )
 
-    const added = this.addedComponents.splice(0);
-    added.forEach((childPath) => {
-      const cNode = this.components[childPath.format()];
+    const added = this.addedComponents.splice(0)
+    added.forEach(childPath => {
+      const cNode = this.components[childPath.format()]
       if (cNode) {
-        const initEffect = cNode.component.initialState(cNode.component.params);
-        this.runEffect(initEffect, childPath, (state) => {
-          this.renderComponent(childPath, state);
-        });
+        this.initialiseComponent(cNode.component, childPath)
       }
-    });
+    })
 
     // Flush render effects queued for this render pass (this component's own
     // onRender effects, plus any from views newly mounted directly within it)
     // now that the DOM for the whole pass has been built. Deferred rather than
     // run inline during diffing, since an effect could synchronously trigger
     // another render of a component whose vdom tree is still being traversed.
-    const pending = this.pendingRenderEffects.splice(0);
-    pending.forEach(({ path, effects }) => {
-      effects.forEach((effect) => this.runEffect(effect, path, () => {}));
-    });
+    //
+    // Looped because running one can queue another: an onRender effect whose
+    // chain contains an afterCommit adds to this list while it is draining.
+    let pending = this.pendingRenderEffects.splice(0)
+    while (pending.length > 0) {
+      pending.forEach(({ path, effects }) => {
+        effects.forEach(effect => this.runEffect(effect, path))
+      })
+      pending = this.pendingRenderEffects.splice(0)
+    }
   }
 
   private compareNodeSequences(
@@ -390,7 +515,7 @@ export class ComponentManager {
     parent: ParentNode,
     ancestorComponentPath: ComponentPath,
   ): void {
-    const mutNewNodes = [...newNodes];
+    const mutNewNodes = [...newNodes]
 
     // The cursor into the old child list cannot simply be carried across the
     // loop. convertNodeToInternalNode adopts existing views and components --
@@ -403,23 +528,23 @@ export class ComponentManager {
     // Deriving the cursor from the last node we kept avoids that: detach
     // repairs the surviving siblings' links, so a kept node's nextSibling is
     // always current, however much was adopted out from behind it.
-    let lastKept: InternalNode | undefined = undefined;
-    let cursor = oldNodes;
+    let lastKept: InternalNode | undefined = undefined
+    let cursor = oldNodes
 
     while (mutNewNodes.length > 0) {
-      const newNode = mutNewNodes.shift()!;
+      const newNode = mutNewNodes.shift()!
 
       const correspondingOldNode = this.findCorrespondingOldNode(
         newNode,
         cursor,
         ancestorComponentPath,
-      );
+      )
 
       if (correspondingOldNode) {
         if (correspondingOldNode !== cursor) {
-          cursor?.before(correspondingOldNode);
+          cursor?.before(correspondingOldNode)
         }
-        this.compareNodes(correspondingOldNode, newNode, ancestorComponentPath);
+        this.compareNodes(correspondingOldNode, newNode, ancestorComponentPath)
         // compareNodes may have replaced that node rather than updating it in
         // place (removeOldAndAddNew). If it did, the replacement now occupies
         // the slot, and remembering the node that was removed would leave the
@@ -430,30 +555,30 @@ export class ComponentManager {
             ? correspondingOldNode
             : lastKept
               ? lastKept.nextSibling
-              : parent.firstChild;
-        cursor = lastKept ? lastKept.nextSibling : parent.firstChild;
+              : parent.firstChild
+        cursor = lastKept ? lastKept.nextSibling : parent.firstChild
       } else {
         const newInternalNode = this.convertNodeToInternalNode(
           newNode,
           ancestorComponentPath,
-        );
-        cursor = lastKept ? lastKept.nextSibling : parent.firstChild;
+        )
+        cursor = lastKept ? lastKept.nextSibling : parent.firstChild
         if (cursor) {
-          cursor.before(newInternalNode);
+          cursor.before(newInternalNode)
         } else {
-          parent.append(newInternalNode);
+          parent.append(newInternalNode)
         }
-        lastKept = newInternalNode;
-        cursor = newInternalNode.nextSibling;
+        lastKept = newInternalNode
+        cursor = newInternalNode.nextSibling
       }
     }
 
-    let oldNode = lastKept ? lastKept.nextSibling : parent.firstChild;
+    let oldNode = lastKept ? lastKept.nextSibling : parent.firstChild
 
     while (oldNode) {
-      const next = oldNode.nextSibling;
-      this.removeNode(oldNode, ancestorComponentPath);
-      oldNode = next;
+      const next = oldNode.nextSibling
+      this.removeNode(oldNode, ancestorComponentPath)
+      oldNode = next
     }
   }
 
@@ -461,7 +586,7 @@ export class ComponentManager {
     oldNode: InternalNode,
     ancestorComponentPath: ComponentPath,
   ): void {
-    detach(oldNode);
+    detach(oldNode)
 
     // `detach` takes the real node out for an element or text node, but a
     // component or view has none of its own -- so its descendants' real nodes
@@ -474,44 +599,45 @@ export class ComponentManager {
     // component gets picked up in order to be re-attached somewhere else (see
     // convertNodeToInternalNode). Tearing its DOM out on that path would be
     // wasted work at best.
-    if (oldNode._type === "ComponentNode" || oldNode._type === "ViewNode") {
-      realNodesFor(oldNode).forEach((realNode) => realNode.remove());
+    if (oldNode._type === 'ComponentNode' || oldNode._type === 'ViewNode') {
+      realNodesFor(oldNode).forEach(realNode => realNode.remove())
     }
 
     // TODO: event listeners
 
-    // eslint-disable-next-line @typescript-eslint/no-this-alias
-    const that = this;
-
-    function removeNodeRecords(
+    // An arrow rather than a function declaration, so it reads `this`
+    // directly instead of needing an alias.
+    const removeNodeRecords = (
       node: InternalNode,
       ancestorComponentPath: ComponentPath,
-    ): void {
+    ): void => {
       switch (node._type) {
-        case "InternalTextNode":
-          return;
-        case "InternalElementNode": {
-          that.eventManager.setElementListeners(node);
-          return;
+        case 'InternalTextNode':
+          return
+        case 'InternalElementNode': {
+          this.eventManager.setElementListeners(node)
+          return
         }
-        case "ViewNode": {
-          that.eventManager.setContainerListeners(node);
+        case 'ViewNode': {
+          this.eventManager.removeContainerListeners(node)
           const viewPath = componentPath(
             node.nodeId,
             ancestorComponentPath,
-          ).format();
-          delete that.views[viewPath];
-          return;
+          ).format()
+          delete this.views[viewPath]
+          delete this.watchedKeys[viewPath]
+          return
         }
-        case "ComponentNode": {
-          that.eventManager.setContainerListeners(node);
+        case 'ComponentNode': {
+          this.eventManager.removeContainerListeners(node)
           const compPath = componentPath(
             node.nodeId,
             ancestorComponentPath,
-          ).format();
-          delete that.components[compPath];
-          that.removedComponents[compPath] = node;
-          return;
+          ).format()
+          delete this.components[compPath]
+          delete this.watchedKeys[compPath]
+          this.removedComponents[compPath] = node
+          return
         }
       }
     }
@@ -521,9 +647,9 @@ export class ComponentManager {
       ancestorComponentPath,
       undefined,
       (node, ancestorComponentId) => {
-        removeNodeRecords(node, ancestorComponentId);
+        removeNodeRecords(node, ancestorComponentId)
       },
-    );
+    )
   }
 
   private compareNodes(
@@ -531,321 +657,268 @@ export class ComponentManager {
     newNode: Node<unknown, unknown>,
     ancestorComponentPath: ComponentPath,
   ): void {
-    const parent = oldNode.parent;
+    const parent = oldNode.parent
 
     const removeOldAndAddNew = () => {
       // Anchor on the node *before* this one. It survives both the removal and
       // the conversion; the node after does not, because converting newNode
       // can move an existing view or component -- possibly that very sibling --
       // into the subtree being built, leaving nothing valid to insert against.
-      const prevSibling = oldNode.prevSibling;
-      const nextSibling = oldNode.nextSibling;
-      this.removeNode(oldNode, ancestorComponentPath);
+      const prevSibling = oldNode.prevSibling
+      const nextSibling = oldNode.nextSibling
+      this.removeNode(oldNode, ancestorComponentPath)
       const newInternalNode = this.convertNodeToInternalNode(
         newNode,
         ancestorComponentPath,
-      );
+      )
       if (prevSibling && prevSibling.parent === parent) {
-        prevSibling.after(newInternalNode);
+        prevSibling.after(newInternalNode)
       } else if (nextSibling && nextSibling.parent === parent) {
         // `before`, not `after`: the replacement belongs where the old node
         // was, which is in front of this sibling rather than behind it.
-        nextSibling.before(newInternalNode);
+        nextSibling.before(newInternalNode)
       } else if (parent) {
-        parent.append(newInternalNode);
+        parent.append(newInternalNode)
       }
-    };
+    }
 
-    // eslint-disable-next-line @typescript-eslint/no-this-alias
-    const that = this;
-
-    foldNode(newNode, {
-      onText(text) {
-        if (oldNode._type !== "InternalTextNode") {
-          removeOldAndAddNew();
-          return;
+    switch (newNode._type) {
+      case 'Text': {
+        if (oldNode._type !== 'InternalTextNode') {
+          removeOldAndAddNew()
+          return
         }
 
-        updateText(oldNode, text);
-      },
+        updateText(oldNode, newNode.text)
+        return
+      }
 
-      onVoidElement(elem) {
+      case 'Element': {
         if (
-          oldNode._type !== "InternalElementNode" ||
-          oldNode.tag !== elem.tag ||
-          oldNode.namespace !== elem.namespace
+          oldNode._type !== 'InternalElementNode' ||
+          oldNode.tag !== newNode.tag ||
+          oldNode.namespace !== newNode.namespace
         ) {
-          removeOldAndAddNew();
-          return;
+          removeOldAndAddNew()
+          return
         }
 
-        updateAttrs(oldNode, elem.attrs);
-        updateProps(oldNode, elem.props);
-        if (
-          oldNode.eventListeners.length > 0 ||
-          elem.eventListeners.length > 0
-        ) {
-          oldNode.eventListeners = elem.eventListeners;
-          that.eventManager.setElementListeners(oldNode);
-        }
-      },
-
-      onNonVoidElement(elem) {
-        if (
-          oldNode._type !== "InternalElementNode" ||
-          oldNode.tag !== elem.tag ||
-          oldNode.namespace !== elem.namespace
-        ) {
-          removeOldAndAddNew();
-          return;
+        updateAttrs(oldNode, newNode.attrs)
+        updateProps(oldNode, newNode.props)
+        // Both sides: a reused element gaining its first listener needs
+        // setElementListeners just as much as one changing or losing them.
+        // Only skip when neither side has any.
+        if (oldNode.eventListeners.length > 0 || newNode.listeners.length > 0) {
+          oldNode.eventListeners = newNode.listeners
+          this.eventManager.setElementListeners(oldNode)
         }
 
-        updateAttrs(oldNode, elem.attrs);
-        updateProps(oldNode, elem.props);
-        // Both sides, like onVoidElement above: a reused element gaining its
-        // first listener needs setElementListeners just as much as one
-        // changing or losing them. Only skip when neither side has any.
-        if (
-          oldNode.eventListeners.length > 0 ||
-          elem.eventListeners.length > 0
-        ) {
-          oldNode.eventListeners = elem.eventListeners;
-          that.eventManager.setElementListeners(oldNode);
-        }
-
-        that.compareNodeSequences(
+        // `children` is always an array -- `[]` for a void element like `br`
+        // -- so this one case covers void and non-void alike.
+        this.compareNodeSequences(
           oldNode.firstChild,
-          elem.children,
+          newNode.children,
           oldNode,
           ancestorComponentPath,
-        );
-      },
+        )
+        return
+      }
 
-      onView(view) {
-        if (oldNode._type !== "ViewNode" || !oldNode.nodeId.eq(view.nodeId)) {
-          removeOldAndAddNew();
-          return;
+      case 'View': {
+        if (
+          oldNode._type !== 'ViewNode' ||
+          !oldNode.nodeId.eq(newNode.nodeId)
+        ) {
+          removeOldAndAddNew()
+          return
         }
 
-        if (eq(oldNode.params, view.params)) {
-          return;
+        if (eq(oldNode.params, newNode.params)) {
+          return
         }
 
-        const newNodeGroup = view.nodes(view.params);
-        oldNode.params = view.params;
-        oldNode.containerListeners = newNodeGroup.containerListeners;
+        const newNodeGroup = newNode.render()
+        oldNode.params = newNode.params
+        // Only the DOM half. Mount effects belong to the first mount, and
+        // this is a re-render.
+        oldNode.containerListeners = partitionListeners(
+          newNodeGroup.listeners,
+        ).domListeners
 
-        that.eventManager.setContainerListeners(oldNode);
+        this.eventManager.setContainerListeners(oldNode)
+        this.noteWatches(
+          componentPath(newNode.nodeId, ancestorComponentPath),
+          newNodeGroup,
+          ancestorComponentPath,
+        )
 
-        that.compareNodeSequences(
+        this.compareNodeSequences(
           oldNode.firstChild,
           newNodeGroup.nodes,
           oldNode,
           ancestorComponentPath,
-        );
-      },
+        )
+        return
+      }
 
-      onComponent(comp) {
+      case 'Component': {
         if (
-          oldNode._type !== "ComponentNode" ||
-          !oldNode.nodeId.eq(comp.nodeId)
+          oldNode._type !== 'ComponentNode' ||
+          !oldNode.nodeId.eq(newNode.nodeId)
         ) {
-          removeOldAndAddNew();
-          return;
+          removeOldAndAddNew()
+          return
         }
 
-        if (oldNode.state._type === "Ready") {
-          if (
-            oldNode.componentEventListeners.length > 0 ||
-            comp.componentEventListeners.length > 0
-          ) {
-            oldNode.componentEventListeners = comp.componentEventListeners;
-            that.eventManager.setContainerListeners(oldNode);
-          }
-
-          if (eq(oldNode.component.params, comp.component.params)) {
-            oldNode.component = comp.component;
-          } else {
-            that.injectComponentCss(comp.component);
-
-            const newNodeGroup = comp.component.view(
-              oldNode.state.value,
-              comp.component.params,
-            );
-
-            oldNode.containerListeners = newNodeGroup.containerListeners;
-            that.eventManager.setContainerListeners(oldNode);
-
-            oldNode.component = comp.component;
-
-            that.compareNodeSequences(
-              oldNode.firstChild,
-              newNodeGroup.nodes,
-              oldNode,
-              componentPath(comp.nodeId, ancestorComponentPath),
-            );
-          }
-        } else {
-          oldNode.component = comp.component;
+        if (oldNode.state._type !== 'Ready') {
+          oldNode.component = newNode.component
+          return
         }
-      },
-    });
+
+        if (oldNode.onEvent.length > 0 || newNode.onEvent.length > 0) {
+          oldNode.onEvent = newNode.onEvent
+          this.eventManager.setContainerListeners(oldNode)
+        }
+
+        if (eq(oldNode.component.params, newNode.component.params)) {
+          oldNode.component = newNode.component
+          return
+        }
+
+        this.injectComponentCss(newNode.component)
+
+        const newNodeGroup = newNode.component.view(
+          oldNode.state.value,
+          newNode.component.params,
+        )
+
+        oldNode.containerListeners = partitionListeners(
+          newNodeGroup.listeners,
+        ).domListeners
+        this.eventManager.setContainerListeners(oldNode)
+        this.noteWatches(
+          componentPath(newNode.nodeId, ancestorComponentPath),
+          newNodeGroup,
+        )
+
+        oldNode.component = newNode.component
+
+        this.compareNodeSequences(
+          oldNode.firstChild,
+          newNodeGroup.nodes,
+          oldNode,
+          componentPath(newNode.nodeId, ancestorComponentPath),
+        )
+        return
+      }
+
+      default:
+        exhaustivenessCheck(newNode)
+    }
   }
 
   private convertNodeToInternalNode(
     node: Node<unknown, unknown>,
     ancestorComponentId: ComponentPath,
   ): InternalNode {
-    // eslint-disable-next-line @typescript-eslint/no-this-alias
-    const that = this;
+    switch (node._type) {
+      case 'Text':
+        return internalTextNode(this.document, node.text)
 
-    return foldNode(node, {
-      onText(text) {
-        return internalTextNode(that.document, text) as InternalNode;
-      },
-      onVoidElement(elem) {
-        const internalElem = internalElementNode(
-          that.document,
-          elem.tag,
-          elem.namespace,
-          elem.nodeId,
-          elem.attrs,
-          elem.eventListeners,
-          elem.props,
-        );
-
-        if (elem.eventListeners.length > 0) {
-          that.eventManager.setElementListeners(internalElem);
-        }
-
-        return internalElem;
-      },
-
-      onNonVoidElement(elem) {
+      case 'Element': {
         const internalElement = internalElementNode(
-          that.document,
-          elem.tag,
-          elem.namespace,
-          elem.nodeId,
-          elem.attrs,
-          elem.eventListeners,
-          elem.props,
-        );
+          this.document,
+          node.tag,
+          node.namespace,
+          node.nodeId,
+          node.attrs,
+          node.listeners,
+          node.props,
+        )
 
-        if (elem.eventListeners.length > 0) {
-          that.eventManager.setElementListeners(internalElement);
+        if (node.listeners.length > 0) {
+          this.eventManager.setElementListeners(internalElement)
         }
 
-        elem.children.forEach((childNode) => {
+        // Empty for a void element, so this loop runs zero times.
+        node.children.forEach(childNode => {
           internalElement.append(
-            that.convertNodeToInternalNode(childNode, ancestorComponentId),
-          );
-        });
+            this.convertNodeToInternalNode(childNode, ancestorComponentId),
+          )
+        })
 
-        return internalElement;
-      },
+        return internalElement
+      }
 
-      onView(view) {
-        const viewId = componentPath(view.nodeId, ancestorComponentId).format();
+      case 'View': {
+        const viewId = componentPath(node.nodeId, ancestorComponentId).format()
 
-        const existingView = that.views[viewId];
-
+        const existingView = this.views[viewId]
         if (existingView) {
-          detach(existingView);
-          that.compareNodes(existingView, view, ancestorComponentId);
-          return existingView;
+          detach(existingView)
+          this.compareNodes(existingView, node, ancestorComponentId)
+          return existingView
         }
 
-        const vNode = viewNode(view);
-        const nodeGroup = view.nodes(view.params);
-        vNode.params = view.params;
-        vNode.containerListeners = nodeGroup.containerListeners;
-        nodeGroup.nodes.forEach((childNode) => {
+        const vNode = viewNode(node)
+        const nodeGroup = node.render()
+        const { mountEffects, domListeners } = partitionListeners(
+          nodeGroup.listeners,
+        )
+
+        vNode.params = node.params
+        vNode.containerListeners = domListeners
+        nodeGroup.nodes.forEach(childNode => {
           vNode.append(
-            that.convertNodeToInternalNode(childNode, ancestorComponentId),
-          );
-        });
-        that.eventManager.setContainerListeners(vNode);
-        that.views[viewId] = vNode;
-        if (!that.alreadyMountedPaths.has(viewId) && nodeGroup.renderEffects.length > 0) {
-          that.pendingRenderEffects.push({
+            this.convertNodeToInternalNode(childNode, ancestorComponentId),
+          )
+        })
+        this.eventManager.setContainerListeners(vNode)
+        this.views[viewId] = vNode
+
+        if (!this.alreadyMountedPaths.has(viewId) && mountEffects.length > 0) {
+          this.pendingRenderEffects.push({
             path: ancestorComponentId,
-            effects: nodeGroup.renderEffects,
-          });
+            effects: mountEffects,
+          })
         }
-        return vNode;
-      },
+        this.noteWatches(
+          componentPath(node.nodeId, ancestorComponentId),
+          nodeGroup,
+          ancestorComponentId,
+        )
 
-      onComponent(comp) {
-        const compId = componentPath(comp.nodeId, ancestorComponentId).format();
+        return vNode
+      }
 
-        const existingComp = that.components[compId];
+      case 'Component': {
+        const compId = componentPath(node.nodeId, ancestorComponentId).format()
 
+        const existingComp = this.components[compId]
         if (existingComp) {
-          detach(existingComp);
-          that.compareNodes(existingComp, comp, ancestorComponentId);
-          return existingComp;
+          detach(existingComp)
+          this.compareNodes(existingComp, node, ancestorComponentId)
+          return existingComp
         }
 
-        const cNode = componentNode(comp.component, comp.nodeId);
-        if (comp.componentEventListeners.length > 0) {
-          cNode.componentEventListeners = comp.componentEventListeners;
-          that.eventManager.setContainerListeners(cNode);
+        const cNode = componentNode(node.component, node.nodeId)
+        if (node.onEvent.length > 0) {
+          cNode.onEvent = node.onEvent
+          this.eventManager.setContainerListeners(cNode)
         }
 
-        that.injectComponentCss(comp.component);
-        that.components[compId] = cNode;
-        that.addedComponents.push(
-          componentPath(comp.nodeId, ancestorComponentId),
-        );
-        return cNode;
-      },
-    });
+        this.injectComponentCss(node.component)
+        this.components[compId] = cNode
+        this.addedComponents.push(
+          componentPath(node.nodeId, ancestorComponentId),
+        )
+        return cNode
+      }
+
+      default:
+        return exhaustivenessCheck(node)
+    }
   }
-
-  //   private compareNodes(
-  //     oldNode: InternalNode,
-  //     newNode: Node<unknown, unknown>,
-  //     parent: RealElement,
-  //     prevSibling: RealNode | null,
-  //     ancestorComponentId: ComponentId
-  //   ): RealNode | null {
-  //     if (typeof (newNode) === 'string') {
-  //       if (oldNode._type === 'InternalTextNode') {
-  //         if (oldNode.text !== newNode) {
-  //           oldNode.realNode.nodeValue = newNode
-  //         }
-  //         return oldNode.realNode
-  //       }
-  //       this.removeNode(oldNode)
-  //       return this.addNode1(newNode, parent, prevSibling, ancestorComponentId)
-  //     }
-
-  //     switch (newNode._type) {
-
-  //       case 'Element': {
-  //         if (
-  //           oldNode._type === 'InternalElementNode' &&
-  //           newNode.tag === oldNode.tag
-  //         ) {
-
-  //           this.compareElements(oldNode, newNode)
-  //           return oldNode.realNode
-  //         } else {
-  //           this.removeNode(oldNode)
-  //           return this.addNode1(newNode, parent, prevSibling, ancestorComponentId)
-  //         }
-  //       }
-
-  //       case 'Component': {
-  //         return todo()
-  //       }
-
-  //       case 'View': {
-  //         return todo()
-  //       }
-  //     }
-  //   }
 
   /**
    * Return an old node that can be compared to `newNode`.
@@ -861,42 +934,42 @@ export class ComponentManager {
     oldNodes: InternalNode | undefined,
     ancestorComponentPath: ComponentPath,
   ): InternalNode | undefined {
-    if (typeof newNode !== "string" && newNode._type === "Component") {
+    if (typeof newNode !== 'string' && newNode._type === 'Component') {
       const registeredComponent =
         this.components[
           componentPath(newNode.nodeId, ancestorComponentPath).format()
-        ];
+        ]
       if (registeredComponent) {
-        return registeredComponent;
+        return registeredComponent
       }
     }
 
-    if (typeof newNode !== "string" && newNode._type === "View") {
+    if (typeof newNode !== 'string' && newNode._type === 'View') {
       const registeredView =
         this.views[
           componentPath(newNode.nodeId, ancestorComponentPath).format()
-        ];
+        ]
       if (registeredView) {
-        return registeredView;
+        return registeredView
       }
     }
 
-    let next: InternalNode | undefined = oldNodes;
+    let next: InternalNode | undefined = oldNodes
     while (next) {
-      if (getNodesRelationship(next, newNode) === "same") {
-        return next;
+      if (getNodesRelationship(next, newNode) === 'same') {
+        return next
       }
 
-      next = next.nextSibling;
+      next = next.nextSibling
     }
 
     if (oldNodes) {
-      if (getNodesRelationship(oldNodes, newNode) === "comparable") {
-        return oldNodes;
+      if (getNodesRelationship(oldNodes, newNode) === 'comparable') {
+        return oldNodes
       }
     }
 
-    return undefined;
+    return undefined
   }
 }
 
@@ -913,37 +986,38 @@ export class ComponentManager {
 function getNodesRelationship(
   oldNode: InternalNode,
   newNode: Node<unknown, unknown>,
-): "same" | "unrelated" | "comparable" {
-  if (typeof newNode === "string") {
-    return oldNode._type === "InternalTextNode" ? "comparable" : "unrelated";
-  }
-
-  if (oldNode._type === "InternalTextNode") {
-    return "unrelated";
+): 'same' | 'unrelated' | 'comparable' {
+  if (oldNode._type === 'InternalTextNode' && newNode._type !== 'Text') {
+    return 'unrelated'
   }
 
   switch (newNode._type) {
-    case "Element": {
-      if (oldNode._type === "InternalElementNode") {
+    // Text carries no identity, so two text nodes are always worth comparing
+    // -- `updateText` will no-op if they match.
+    case 'Text':
+      return oldNode._type === 'InternalTextNode' ? 'comparable' : 'unrelated'
+
+    case 'Element': {
+      if (oldNode._type === 'InternalElementNode') {
         if (newNode.nodeId) {
           if (oldNode.nodeId) {
-            return newNode.nodeId.eq(oldNode.nodeId) ? "same" : "unrelated";
+            return newNode.nodeId.eq(oldNode.nodeId) ? 'same' : 'unrelated'
           }
         } else if (oldNode.nodeId) {
-          return "unrelated";
+          return 'unrelated'
         }
 
-        const oldId = getId(oldNode.attrs);
-        const newId = getId(newNode.attrs);
+        const oldId = getId(oldNode.attrs)
+        const newId = getId(newNode.attrs)
 
         if (newId) {
           if (oldId) {
-            return oldId === newId ? "same" : "unrelated";
+            return oldId === newId ? 'same' : 'unrelated'
           } else {
-            return "unrelated";
+            return 'unrelated'
           }
         } else if (oldId) {
-          return "unrelated";
+          return 'unrelated'
         }
 
         // The namespace is part of an element's identity: patching an HTML
@@ -951,24 +1025,27 @@ function getNodesRelationship(
         // wearing the right attributes.
         return oldNode.tag === newNode.tag &&
           oldNode.namespace === newNode.namespace
-          ? "comparable"
-          : "unrelated";
+          ? 'comparable'
+          : 'unrelated'
       } else {
-        return "unrelated";
+        return 'unrelated'
       }
     }
-    case "View":
-      if (oldNode._type === "ViewNode") {
-        return newNode.nodeId.eq(oldNode.nodeId) ? "same" : "unrelated";
+    case 'View':
+      if (oldNode._type === 'ViewNode') {
+        return newNode.nodeId.eq(oldNode.nodeId) ? 'same' : 'unrelated'
       } else {
-        return "unrelated";
+        return 'unrelated'
       }
-    case "Component":
-      if (oldNode._type === "ComponentNode") {
-        return newNode.nodeId.eq(oldNode.nodeId) ? "same" : "unrelated";
+    case 'Component':
+      if (oldNode._type === 'ComponentNode') {
+        return newNode.nodeId.eq(oldNode.nodeId) ? 'same' : 'unrelated'
       } else {
-        return "unrelated";
+        return 'unrelated'
       }
+
+    default:
+      return exhaustivenessCheck(newNode)
   }
 }
 
@@ -978,50 +1055,50 @@ export function foldTree<A>(
   init: A,
   f: (node: InternalNode, ancestorComponentId: ComponentPath, acc: A) => A,
 ): A {
-  let acc = init;
+  let acc = init
 
   function visit(
     n: InternalNode,
     ancestorComponentPath: ComponentPath,
     moveThroushSiblings: boolean,
   ) {
-    acc = f(n, ancestorComponentPath, acc);
+    acc = f(n, ancestorComponentPath, acc)
     switch (n._type) {
-      case "InternalTextNode": {
-        break;
+      case 'InternalTextNode': {
+        break
       }
-      case "InternalElementNode":
-      case "ViewNode": {
+      case 'InternalElementNode':
+      case 'ViewNode': {
         if (n.firstChild) {
-          visit(n.firstChild, ancestorComponentPath, true);
+          visit(n.firstChild, ancestorComponentPath, true)
         }
-        break;
+        break
       }
-      case "ComponentNode": {
+      case 'ComponentNode': {
         if (n.firstChild) {
           visit(
             n.firstChild,
             componentPath(n.nodeId, ancestorComponentPath),
             true,
-          );
+          )
         }
-        break;
+        break
       }
 
       default: {
-        exhaustivenessCheck(n);
+        exhaustivenessCheck(n)
       }
     }
 
     if (moveThroushSiblings) {
-      let next = n.nextSibling;
+      let next = n.nextSibling
       while (next) {
-        visit(next, ancestorComponentPath, false);
-        next = next.nextSibling;
+        visit(next, ancestorComponentPath, false)
+        next = next.nextSibling
       }
     }
   }
 
-  visit(root, ancestorComponentPath, false);
-  return acc;
+  visit(root, ancestorComponentPath, false)
+  return acc
 }

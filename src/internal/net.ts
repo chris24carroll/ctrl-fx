@@ -5,7 +5,7 @@ import {
   type HttpRequest,
   type HttpResponse,
   type RequestError,
-} from '../net'
+} from '../effects/http'
 import { failure, success, type Result } from '../utils/result'
 
 export function makeHttpRequest(

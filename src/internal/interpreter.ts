@@ -11,6 +11,11 @@ export type Callbacks<State, Event, A> = {
   onFireEvent: (event: Event) => void
   getState: () => State
   setState: (state: State, options?: SetStateOptions) => void
+  /**
+   * Runs `effect` once the DOM reflects the current state. See `afterCommit`
+   * in effects/control.ts.
+   */
+  afterCommit: (effect: Effect<State, Event, void>) => void
 }
 
 export type Interpreter = <State, Event, A>(

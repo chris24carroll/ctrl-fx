@@ -1,279 +1,171 @@
-import { type Node } from '.'
-import type { Dimensions } from '..'
-import type { Effect } from '../effects'
-import type { InternalLocation } from '../net/location'
+import { toNode, type Child, type Node } from './node'
 import type {
+  ContainerEventName,
+  ContainerHandlers,
   ContainerListener,
-  EventListenerResult,
   EventOptions,
-  KeyData,
-  PopStateInfo,
 } from './events'
-import { nodeId, type NodeId } from './nodeid'
+import { nodeId as makeNodeId, type NodeId } from './nodeid'
+import type { Effect } from '../effects'
 
 /**
- * The return type of a view function: a list of virtual DOM nodes plus optional
- * container-level event listeners. Create one with `nodeGroup(...)` or the `_` shorthand.
+ * A sequence of nodes with no element wrapping them, plus any window or
+ * document events the view wants to hear about.
+ *
+ * What a view or a component renders: zero or more siblings. The container
+ * listeners hang off the group rather than off a node because they are not
+ * about any one node -- they are the view saying "while I am mounted, tell me
+ * when the window resizes". That is what lets a reusable view carry its own
+ * wiring instead of being hooked up by whatever embeds it.
  */
-export type NodeGroup<State, Event> = {
-  _type: 'NodeGroup'
-
-  nodes: Node<State, Event>[]
-
-  containerListeners: ContainerListener<State, Event>[]
-
-  /** Runs `effect` whenever the component's container is resized, receiving the new dimensions. */
-  onResize(
-    effect: (dimensions: Dimensions) => Effect<State, Event, void>,
-  ): NodeGroup<State, Event>
-
-  /** Runs `effect` when the browser back/forward buttons are used. */
-  onPopState(
-    effect: (
-      location: InternalLocation,
-      info: PopStateInfo,
-    ) => Effect<State, Event, void>,
-  ): NodeGroup<State, Event>
-
-  /** Runs `effect` on any location change, including `pushState` and `replaceState` as well as `popstate`. */
-  onLocationChange(
-    effect: (location: InternalLocation) => Effect<State, Event, void>,
-  ): NodeGroup<State, Event>
-
-  /** Runs `effect` on document-level keyup events. */
-  onKeyUp(
-    effect: (key: KeyData) => Effect<State, Event, EventListenerResult>,
-    options?: EventOptions,
-  ): NodeGroup<State, Event>
-
-  /** Runs `effect` on document-level keydown events. */
-  onKeyDown(
-    effect: (key: KeyData) => Effect<State, Event, EventListenerResult>,
-    options?: EventOptions,
-  ): NodeGroup<State, Event>
-
-  /** Runs `effect` when the page becomes visible or hidden (e.g. user switches tabs). */
-  onVisibilityChange(
-    effect: (state: 'visible' | 'hidden') => Effect<State, Event, void>,
-  ): NodeGroup<State, Event>
-
-  /** Runs `effect` when the browser comes online. */
-  onOnline(effect: Effect<State, Event, void>): NodeGroup<State, Event>
-
-  /** Runs `effect` when the browser goes offline. */
-  onOffline(effect: Effect<State, Event, void>): NodeGroup<State, Event>
-
-  renderEffects: Effect<State, Event, void>[]
-
-  /** Runs `effects` once immediately after the component mounts. Use this for initial data loading or setup that requires the DOM to exist. */
-  onRender(...effects: Effect<State, Event, void>[]): NodeGroup<State, Event>
+/**
+ * An effect that runs when `key` changes, registered with `whenChanged`.
+ * `key` is erased for the same reason an event payload is.
+ */
+export type Watch<State, Event> = {
+  readonly key: unknown
+  readonly effect: Effect<State, Event, void>
 }
 
-/** Creates a `NodeGroup` from zero or more nodes. This is what view functions return. */
+export type NodeGroup<State, Event> = {
+  readonly _type: 'NodeGroup'
+  readonly nodes: readonly Node<State, Event>[]
+  readonly listeners: readonly ContainerListener<State, Event>[]
+  readonly watches: readonly Watch<State, Event>[]
+
+  /**
+   * Listen for a window or document event. The name selects both the payload
+   * type and which of the two this attaches to -- see `containerDecoders`.
+   */
+  on<K extends ContainerEventName>(
+    type: K,
+    handler: ContainerHandlers<State, Event>[K],
+    options?: EventOptions,
+  ): NodeGroup<State, Event>
+
+  /**
+   * Run `effect` when this group is first mounted, and again each time `key`
+   * has changed (compared structurally, as a view's params are) by a later
+   * render. Where `on('mount', ...)` runs once however the group is
+   * re-rendered, this is for work that follows a value: loading what a page
+   * shows when the thing it shows changes.
+   *
+   * `key` must hold everything the effect depends on. Nothing checks that, and
+   * a missing part means a stale result. A group that is not re-rendered, such
+   * as a view whose params are equal, never compares its key.
+   */
+  whenChanged(
+    key: unknown,
+    effect: Effect<State, Event, void>,
+  ): NodeGroup<State, Event>
+
+  /** Left-to-right application, the house convention: `group.apply(f)` is `f(group)`. */
+  apply<B>(f: (group: NodeGroup<State, Event>) => B): B
+}
+
+/** An unparameterised group, for the shared method that only touches `this`. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type AnyNodeGroup = NodeGroup<any, any>
+
+/** Built once and spread into every group, as the element methods are. */
+const nodeGroupMethods = {
+  on(
+    this: AnyNodeGroup,
+    type: ContainerEventName,
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    handler: any,
+    options: EventOptions = {},
+  ): AnyNodeGroup {
+    return {
+      ...this,
+      listeners: [...this.listeners, { type, handler, options }],
+    }
+  },
+
+  whenChanged(
+    this: AnyNodeGroup,
+    key: unknown,
+    effect: Effect<unknown, unknown, void>,
+  ): AnyNodeGroup {
+    return { ...this, watches: [...this.watches, { key, effect }] }
+  },
+
+  apply<B>(this: AnyNodeGroup, f: (group: AnyNodeGroup) => B): B {
+    return f(this)
+  },
+}
+
 export function nodeGroup<State, Event>(
-  ...nodes: Node<State, Event>[]
+  ...children: readonly Child<State, Event>[]
 ): NodeGroup<State, Event> {
   return {
     _type: 'NodeGroup',
-    nodes,
-    containerListeners: [],
-
-    onResize(
-      effect: (dimensions: Dimensions) => Effect<State, Event, void>,
-    ): NodeGroup<State, Event> {
-      return {
-        ...this,
-        containerListeners: [
-          ...this.containerListeners,
-          {
-            _type: 'resize',
-            onChange: effect,
-            options: {},
-          },
-        ],
-      }
-    },
-
-    onPopState(
-      effect: (
-        location: InternalLocation,
-        info: PopStateInfo,
-      ) => Effect<State, Event, void>,
-    ): NodeGroup<State, Event> {
-      return {
-        ...this,
-        containerListeners: [
-          ...this.containerListeners,
-          {
-            _type: 'popstate',
-            onChange: effect,
-            options: {},
-          },
-        ],
-      }
-    },
-
-    onLocationChange(
-      effect: (location: InternalLocation) => Effect<State, Event, void>,
-    ): NodeGroup<State, Event> {
-      return {
-        ...this,
-        containerListeners: [
-          ...this.containerListeners,
-          {
-            _type: 'locationchange',
-            onChange: effect,
-            options: {},
-          },
-        ],
-      }
-    },
-
-    onKeyDown(
-      effect: (key: KeyData) => Effect<State, Event, EventListenerResult>,
-    ): NodeGroup<State, Event> {
-      return {
-        ...this,
-        containerListeners: [
-          ...this.containerListeners,
-          {
-            _type: 'keydown',
-            effect,
-            options: {},
-          },
-        ],
-      }
-    },
-
-    onKeyUp(
-      effect: (key: KeyData) => Effect<State, Event, EventListenerResult>,
-    ): NodeGroup<State, Event> {
-      return {
-        ...this,
-        containerListeners: [
-          ...this.containerListeners,
-          { _type: 'keyup', effect, options: {} },
-        ],
-      }
-    },
-
-    onVisibilityChange(
-      effect: (state: 'visible' | 'hidden') => Effect<State, Event, void>,
-    ): NodeGroup<State, Event> {
-      return {
-        ...this,
-        containerListeners: [
-          ...this.containerListeners,
-          { _type: 'visibilitychange', onChange: effect, options: {} },
-        ],
-      }
-    },
-
-    onOnline(effect: Effect<State, Event, void>): NodeGroup<State, Event> {
-      return {
-        ...this,
-        containerListeners: [
-          ...this.containerListeners,
-          { _type: 'online', effect, options: {} },
-        ],
-      }
-    },
-
-    onOffline(effect: Effect<State, Event, void>): NodeGroup<State, Event> {
-      return {
-        ...this,
-        containerListeners: [
-          ...this.containerListeners,
-          { _type: 'offline', effect, options: {} },
-        ],
-      }
-    },
-
-    renderEffects: [],
-
-    onRender(
-      ...effects: Effect<State, Event, void>[]
-    ): NodeGroup<State, Event> {
-      return {
-        ...this,
-        renderEffects: effects,
-      }
-    },
-  }
+    nodes: children.map(toNode),
+    listeners: [],
+    watches: [],
+    ...nodeGroupMethods,
+  } as NodeGroup<State, Event>
 }
 
-/** Shorthand alias for `nodeGroup`. Useful for grouping nodes without extra verbosity: `_(div_('a'), div_('b'))`. */
-export function _<State, Event>(
-  ...nodes: Node<State, Event>[]
-): NodeGroup<State, Event> {
-  return nodeGroup(...nodes)
-}
-
-/** A memoized subtree node produced by `view` or `fixedView`. */
-export type View<State, Params, Event> = {
-  _type: 'View'
-  nodeId: NodeId
-  params: Params
-  nodes: (params: Params) => NodeGroup<State, Event>
-}
-
-/**
- * Creates a memoized subtree. The `nodes` function is only re-called when `params` changes
- * (by reference). Use this to avoid re-rendering expensive subtrees that don't depend on
- * frequently-changing state.
- * @param id A stable identifier used to track this view across re-renders. Must be unique among siblings.
- */
-export function view<State, Params, Event>(
-  id: NodeId | string,
-  nodes: (params: Params) => NodeGroup<State, Event> | Node<State, Event>,
-): (params: Params) => View<State, Params, Event> {
-  return (params: Params) => ({
-    _type: 'View',
-    nodeId: typeof id === 'string' ? nodeId(id) : id,
-    params,
-    nodes: (params: Params) => {
-      const nodeOrNodeGroup = nodes(params)
-      return isNodeGroup<State, Event>(nodeOrNodeGroup)
-        ? nodeOrNodeGroup
-        : _(nodeOrNodeGroup)
-    },
-  })
-}
-
-/**
- * Creates a memoized subtree that never re-renders after mount. The `nodes` function is
- * called once; subsequent renders reuse the result.
- * @param id A stable identifier used to track this view across re-renders.
- */
-export function fixedView<State, Event>(
-  id: NodeId | string,
-): (
-  nodes: NodeGroup<State, Event> | Node<State, Event>,
-) => View<State, unknown, Event> {
-  return nodes => ({
-    _type: 'View',
-    nodeId: typeof id === 'string' ? nodeId(id) : id,
-    params: undefined,
-    nodes: () => (isNodeGroup<State, Event>(nodes) ? nodes : _(nodes)),
-  })
-}
+/** Shorthand for `nodeGroup`. */
+export const _ = nodeGroup
 
 export function isNodeGroup<State, Event>(
   value: unknown,
 ): value is NodeGroup<State, Event> {
-  if (value === null || value === undefined) {
-    return false
-  }
-
-  if (typeof value !== 'object') {
-    return false
-  }
-
   return (
-    Object.prototype.hasOwnProperty.call(value, '_type') &&
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    (value as any)['_type'] === 'NodeGroup' &&
-    Object.prototype.hasOwnProperty.call(value, 'nodes') &&
-    Object.prototype.hasOwnProperty.call(value, 'containerListeners')
+    typeof value === 'object' &&
+    value !== null &&
+    (value as NodeGroup<State, Event>)._type === 'NodeGroup'
   )
+}
+
+/**
+ * A memoized subtree: re-rendered only when `params` change.
+ *
+ * There is no `Params` type parameter. `render` is built closed over the
+ * params it was given, so nothing downstream calls it with different ones, and
+ * naming `Params` here would make `View<S, unknown, E>` reject a
+ * `View<S, string, E>` — a function is contravariant in its argument.
+ *
+ * `params` is still carried, as `unknown`: the differ compares it structurally
+ * to decide whether to re-render.
+ *
+ * A view is not an element, and that is the point. It carries `_type: 'View'`,
+ * so a union that admits views still rejects a `div` — which is what lets `ul`
+ * accept "list items, or something standing in for one" without accepting
+ * everything.
+ */
+export type View<State, Event> = {
+  readonly _type: 'View'
+  readonly nodeId: NodeId
+  readonly params: unknown
+  readonly render: () => NodeGroup<State, Event>
+}
+
+export function view<State, Params, Event>(
+  id: string | NodeId,
+  nodes: (params: Params) => NodeGroup<State, Event> | Child<State, Event>,
+): (params: Params) => View<State, Event> {
+  const resolved = typeof id === 'string' ? makeNodeId(id) : id
+  return (params: Params) => ({
+    _type: 'View',
+    nodeId: resolved,
+    params,
+    render: () => {
+      const rendered = nodes(params)
+      return isNodeGroup<State, Event>(rendered)
+        ? rendered
+        : nodeGroup<State, Event>(rendered)
+    },
+  })
+}
+
+/** A view whose content never varies — memoized on nothing. */
+export function fixedView<State, Event>(
+  id: string | NodeId,
+): (
+  content: NodeGroup<State, Event> | Child<State, Event>,
+) => View<State, Event> {
+  return content => view<State, void, Event>(id, () => content)(undefined)
 }

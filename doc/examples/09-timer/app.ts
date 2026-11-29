@@ -3,7 +3,7 @@ import { makeEffects, taskId } from 'ctrl-fx/effects'
 
 export type State = { draft: string; committed: string }
 
-const { div_, label_, input, p_ } = makeDom<State, never>()
+const { div, label, input, p } = makeDom<State, never>()
 const { scheduleTask, updateState } = makeEffects<State, never>()
 
 // Stable id means calling scheduleTask again cancels the pending task and
@@ -22,11 +22,12 @@ const onInput = (draft: string) =>
   )
 
 export const view = (state: State) =>
-  div_(
-    label_('Search'),
-    input(['type', 'text'], ['value', state.draft])
-      .onTextInput(({ value }) => onInput(value)),
-    p_(`Committed: ${state.committed || '—'}`),
+  div(
+    label('Search'),
+    input(['type', 'text'], ['value', state.draft]).on('input', ({ value }) =>
+      onInput(value),
+    ),
+    p(`Committed: ${state.committed || '—'}`),
   )
 
 export const initialState: State = { draft: '', committed: '' }

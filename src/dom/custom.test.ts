@@ -16,7 +16,7 @@ type State = { namespaced: boolean }
 
 const dom = makeDom<State, never>()
 const fx = makeEffects<State, never>()
-const { div_, button_, element, voidElement } = dom
+const { div, button, element, voidElement } = dom
 
 describe('custom elements', () => {
   it('renders one that takes no children', () => {
@@ -24,7 +24,7 @@ describe('custom elements', () => {
     // element fell through to the non-void branch, which reads `.children` on
     // a node that has none.
     const spacer = voidElement('my-spacer')
-    const t = testApplication(() => div_(spacer(['size', '8'])), {
+    const t = testApplication(() => div(spacer(['size', '8'])), {
       namespaced: false,
     })
 
@@ -36,7 +36,7 @@ describe('custom elements', () => {
 
   it('renders one with children', () => {
     const card = element('my-card')
-    const t = testApplication(() => div_(card()('hello')), {
+    const t = testApplication(() => div(card('hello')), {
       namespaced: false,
     })
     expect(t.findOne('my-card').childNodes).toEqual(['hello'])
@@ -45,9 +45,9 @@ describe('custom elements', () => {
   it('creates a namespaced element with createElementNS, and a plain one without', () => {
     const t = testApplication(
       () =>
-        div_(
-          element('shape', { namespace: SVG })()(),
-          element('shape-html')()(),
+        div(
+          element('shape', { namespace: SVG })(),
+          element('shape-html')(),
           voidElement('mi', { namespace: MATHML })(),
         ),
       { namespaced: false },
@@ -59,31 +59,29 @@ describe('custom elements', () => {
   })
 
   it('rebuilds rather than patches when only the namespace changes', () => {
-    // The tag is identical either side, so a differ comparing tags alone would
-    // reuse the old node and leave an element in the wrong namespace wearing
-    // the right attributes -- wrong DOM, no error. This is the one change in
-    // this area that fails silently.
+    // The tag is identical either side, so a differ comparing tags alone
+    // reuses the node and leaves an element in the wrong namespace wearing
+    // the right attributes -- wrong DOM, no error.
     //
-    // Two places in cmpmgr compare the namespace -- getNodesRelationship and
-    // compareNodes -- and either one alone is enough to keep this passing.
-    // That is deliberate defence in depth, not an accident: the first is where
-    // "are these the same element?" is decided, the second is the guard
-    // immediately before updateAttrs patches. Don't drop one because this test
-    // stays green without it; it only fails when both are gone.
+    // Two places in cmpmgr compare the namespace, getNodesRelationship and
+    // compareNodes, and either alone keeps this green. Both are wanted: the
+    // first decides whether the elements are the same, the second guards
+    // updateAttrs. This test only fails once both are gone.
     // The element must be the sole child of a stable host, or the differ never
     // considers reusing it: the sibling walk only offers the first remaining
     // old node as a fallback candidate, and a button is plainly unrelated, so
     // the element would be rebuilt for the wrong reason and the test would
     // pass whatever the namespace comparison does.
     const app = (state: State) =>
-      div_(
-        button_('swap').onClick(
+      div(
+        button('swap').on(
+          'click',
           fx.updateState(s => ({ ...s, namespaced: !s.namespaced })),
         ),
         dom.div(['id', 'host'])(
           state.namespaced
-            ? element('thing', { namespace: SVG })()()
-            : element('thing')()(),
+            ? element('thing', { namespace: SVG })()
+            : element('thing')(),
         ),
       )
 
@@ -100,34 +98,49 @@ describe('the CustomElement brand', () => {
   // These assert at compile time: @ts-expect-error fails the build if the
   // error stops appearing, so they catch the brand being weakened just as
   // surely as a runtime assertion catches a behaviour change.
-  const { span_, ul_, li_, select_, option_, table_, tr_ } = dom
+  const { span, ul, li, select, option, table, tr } = dom
   const widget = element('my-widget')
   const marker = voidElement('my-marker')
 
-  it('lets third-party elements into models that admit them', () => {
-    // Each of these positions would otherwise take only its own children.
+  it('lets third-party elements into permissive positions', () => {
     expect(() =>
-      testApplication(
-        () =>
-          div_(
-            span_(widget()()),
-            ul_(li_('real'), widget()()),
-            select_(option_('real'), widget()()),
-            table_(tr_(), marker()),
-          ),
-        { namespaced: false },
-      ),
+      testApplication(() => div(widget(), table(tr(), marker())), {
+        namespaced: false,
+      }),
+    ).not.toThrow()
+  })
+
+  it('keeps them out of narrow ones, which is the accepted cost', () => {
+    // There is no `CustomElement` brand any more. It existed only to let a
+    // third-party element into a narrow position without dissolving the
+    // union, and narrow positions have moved out of the element type into the
+    // builder's parameter. The trade: wrap it in a view, which is what you
+    // would do to reuse it anyway.
+    // @ts-expect-error a custom element is not an Li
+    expect(() => ul(li('real'), widget()())).toBeDefined()
+    // @ts-expect-error nor an Option
+    expect(() => select(option('real'), widget()())).toBeDefined()
+    // @ts-expect-error nor phrasing content, which a span holds
+    expect(() => span(widget()())).toBeDefined()
+  })
+
+  it('goes anywhere once wrapped in a view', () => {
+    const row = dom.view<void>('row', () => dom._(li('wrapped')))
+    expect(() =>
+      testApplication(() => div(ul(li('real'), row(undefined))), {
+        namespaced: false,
+      }),
     ).not.toThrow()
   })
 
   it('still rejects built-in elements in the wrong position', () => {
     // @ts-expect-error a div is not valid inside a ul
-    expect(() => ul_(div_('x'))).toBeDefined()
+    expect(() => ul(div('x'))).toBeDefined()
     // @ts-expect-error a div is not phrasing content
-    expect(() => span_(div_('x'))).toBeDefined()
+    expect(() => span(div('x'))).toBeDefined()
     // @ts-expect-error a select takes options, not divs
-    expect(() => select_(div_('x'))).toBeDefined()
+    expect(() => select(div('x'))).toBeDefined()
     // @ts-expect-error a table row is not valid directly inside a ul
-    expect(() => ul_(tr_())).toBeDefined()
+    expect(() => ul(tr())).toBeDefined()
   })
 })

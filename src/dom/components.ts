@@ -1,43 +1,116 @@
 import { isEffect, pure, type Effect } from '../effects'
+import type { Child } from './node'
 import type { NodeId } from './nodeid'
-import { nodeGroup, type NodeGroup } from './views'
-import { type Node } from './'
+import { isNodeGroup, nodeGroup, type NodeGroup } from './views'
 
-/** A self-contained UI unit with its own state, view, and optional scoped CSS. */
+/**
+ * A subtree with state of its own.
+ */
 export type Component<State, Params, Event> = {
   readonly _type: 'Component'
   readonly params: Params
+  /**
+   * Styles injected once, the first time any instance of this component is
+   * mounted. A function when the CSS depends on the params.
+   */
   readonly css?: string | ((params: Params) => string)
+  readonly view: (state: State, params: Params) => NodeGroup<State, Event>
+  /** The state the component starts with, as an effect that produces it. */
   readonly initialState: (params: Params) => Effect<State, Event, State>
-  view(state: State, params: Params): NodeGroup<State, Event>
 }
 
-export type ComponentEventListener<State, Event, ComponentEvent> = (
-  event: ComponentEvent,
-) => Effect<State, Event, void>
-
-/** A mounted instance of a Component inside a parent view. */
-export type ComponentElement<
-  State,
-  Event,
-  ComponentState,
-  Params,
-  ComponentEvent,
-> = {
+/**
+ * A component placed in a parent's tree.
+ *
+ * Only the *parent's* State and Event appear. The component's own three
+ * parameters are erased, for the same reason `View` has no `Params`: they
+ * occur in argument position inside `onEvent` and `view`, which makes the
+ * whole type contravariant, and a `ComponentElement<…, never>` then fails to
+ * fit a union of components. `componentElem` types them precisely at the call
+ * site, which is the only place they can be checked usefully, and erases them
+ * on the way in — the same accepts-versus-stored split the children and text
+ * use.
+ */
+export type ComponentElement<State, Event> = {
   readonly _type: 'Component'
   readonly nodeId: NodeId
-  readonly component: Component<ComponentState, Params, ComponentEvent>
-  readonly componentEventListeners: readonly ComponentEventListener<
-    State,
-    Event,
-    ComponentEvent
-  >[]
-  /** Registers a listener for events fired by the component. */
-  onEvent(
-    eventListener: ComponentEventListener<State, Event, ComponentEvent>,
-  ): ComponentElement<State, Event, ComponentState, Params, ComponentEvent>
+  readonly component: Component<unknown, unknown, unknown>
+  readonly onEvent: readonly ((event: unknown) => Effect<State, Event, void>)[]
 }
 
+/**
+ * A component with no params.
+ *
+ * The common case, and the reason for the overload: a component that takes
+ * nothing should not have to write `() => state` and a trailing `undefined`.
+ */
+export function component<State, Event>(
+  view: (state: State) => NodeGroup<State, Event> | Child<State, Event>,
+  initialState: State | Effect<State, Event, State>,
+  css?: string,
+): Component<State, void, Event>
+
+/** A component parameterised by `params`. */
+export function component<State, Params, Event>(
+  view: (
+    state: State,
+    params: Params,
+  ) => NodeGroup<State, Event> | Child<State, Event>,
+  initialState: (params: Params) => State | Effect<State, Event, State>,
+  params: Params,
+  css?: string | ((params: Params) => string),
+): Component<State, Params, Event>
+
+export function component<State, Params, Event>(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  view: any,
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  initialState: any,
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  paramsOrCss?: any,
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  maybeCss?: any,
+): Component<State, Params, Event> {
+  // The two forms are told apart by `initialState`: a function means it is
+  // being given params to read. An `Effect` is an object, and a bare state
+  // that is itself callable would be pathological.
+  const hasParams = typeof initialState === 'function'
+
+  const params = hasParams ? paramsOrCss : undefined
+  const css = hasParams ? maybeCss : paramsOrCss
+  const initialStateFor = hasParams
+    ? (p: Params) => initialState(p)
+    : () => initialState
+
+  return {
+    _type: 'Component',
+    params,
+    css,
+    initialState: p => {
+      // The cast is unavoidable: `State` is generic, so the compiler cannot
+      // rule out a state that is itself Effect-shaped, which `isEffect` would
+      // misread.
+      const initial = initialStateFor(p)
+      return isEffect(initial)
+        ? (initial as unknown as Effect<State, Event, State>)
+        : pure<State, Event, State>(initial as State)
+    },
+    view: (state, p) => {
+      const rendered = view(state, p)
+      return isNodeGroup<State, Event>(rendered)
+        ? rendered
+        : nodeGroup<State, Event>(rendered)
+    },
+  }
+}
+
+/**
+ * Creates a Component node.
+ *
+ * `onEvent` is an argument rather than a chained method so that the component's
+ * event type can be checked here, where it is known, without appearing in the
+ * stored type. Nothing reads it back out except the runtime, which calls it.
+ */
 export function componentElem<
   State,
   Event,
@@ -48,170 +121,16 @@ export function componentElem<
   component: Component<ComponentState, Params, ComponentEvent>,
   nodeId: NodeId,
   params?: Params,
-): ComponentElement<State, Event, ComponentState, Params, ComponentEvent> {
-  const resolvedComponent =
-    params !== undefined ? { ...component, params } : component
-
+  ...onEvent: readonly ((event: ComponentEvent) => Effect<State, Event, void>)[]
+): ComponentElement<State, Event> {
   return {
     _type: 'Component',
     nodeId,
-    component: resolvedComponent,
-    componentEventListeners: [],
-    onEvent(
-      eventListener: ComponentEventListener<State, Event, ComponentEvent>,
-    ) {
-      const eventListeners = this.componentEventListeners
-      return {
-        ...this,
-        componentEventListeners: [...eventListeners, eventListener],
-      }
-    },
+    component: (params !== undefined
+      ? { ...component, params }
+      : component) as unknown as Component<unknown, unknown, unknown>,
+    onEvent: onEvent as readonly ((
+      event: unknown,
+    ) => Effect<State, Event, void>)[],
   }
-}
-
-function toComponent<State, Params, Event>(
-  view: (
-    state: State,
-    params: Params,
-  ) => Node<State, Event> | NodeGroup<State, Event>,
-  initialState: (params: Params) => State | Effect<State, Event, State>,
-  params: Params,
-  css?: string | ((params: Params) => string),
-): Component<State, Params, Event> {
-  return {
-    _type: 'Component',
-    params,
-    css,
-    initialState(params: Params) {
-      const result = initialState(params)
-      if (isEffect(result)) {
-        return result
-      } else {
-        return pure(result as State)
-      }
-    },
-    view(state: State, params: Params) {
-      const result = view(state, params)
-      if (typeof result === 'object' && result._type === 'NodeGroup') {
-        return result
-      } else {
-        return nodeGroup(result)
-      }
-    },
-  }
-}
-
-// no params component
-function toSimpleComponent<State, Event>(
-  view: (state: State) => Node<State, Event> | NodeGroup<State, Event>,
-  initialState: State | Effect<State, Event, State>,
-  css?: string,
-): Component<State, void, Event> {
-  return {
-    _type: 'Component',
-    css,
-    initialState: () => {
-      if (isEffect(initialState)) {
-        return initialState
-      } else {
-        return pure<State, Event, State>(initialState as State)
-      }
-    },
-    view: (state: State) => {
-      const result = view(state)
-      if (typeof result === 'object' && result['_type'] === 'NodeGroup') {
-        return result
-      } else {
-        return nodeGroup(result)
-      }
-    },
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    params: undefined as any,
-  }
-}
-
-/**
- * Creates a `Component` — a self-contained UI unit with its own managed state.
- *
- * The simple overload `component(view, initialState, css?)` is for components
- * that do not accept external configuration. The params overload
- * `component(view, initialStateFactory, params, css?)` is for components that
- * accept a `Params` value from their parent, which is passed to both `view` and
- * the initial-state factory on mount.
- *
- * The runtime calls `view(state, params)` whenever state changes and diffs the
- * result against the previous virtual DOM to update the browser.
- *
- * @param css Optional scoped CSS string (or a function of params returning one)
- *   that is injected into a `<style>` element inside the component's shadow root.
- */
-export function component<State, Event>(
-  view: (state: State) => Node<State, Event> | NodeGroup<State, Event>,
-  initialState: State | Effect<State, Event, State>,
-  css?: string,
-): Component<State, void, Event>
-
-export function component<State, Params, Event>(
-  view: (
-    state: State,
-    params: Params,
-  ) => Node<State, Event> | NodeGroup<State, Event>,
-  initialState: (params: Params) => State | Effect<State, Event, State>,
-  params: Params,
-  css?: string | ((params: Params) => string),
-): Component<State, Params, Event>
-
-export function component<State, Params, Event>(
-  ...args:
-    | [
-        view: (state: State) => Node<State, Event> | NodeGroup<State, Event>,
-        initialState: State | Effect<State, Event, State>,
-        css?: string,
-      ]
-    | [
-        view: (
-          state: State,
-          params: Params,
-        ) => Node<State, Event> | NodeGroup<State, Event>,
-        initialState: (params: Params) => State | Effect<State, Event, State>,
-        params: Params,
-        css?: string | ((params: Params) => string),
-      ]
-): Component<State, Params extends undefined ? void : Params, Event> {
-  if (
-    args.length <= 3 &&
-    (args.length < 3 || typeof args[2] === 'string' || args[2] === undefined)
-  ) {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const [view, initialState, css] = args as [any, any, string?]
-    return toSimpleComponent(view, initialState, css) as unknown as Component<
-      State,
-      Params extends undefined ? void : Params,
-      Event
-    >
-  } else {
-    const [view, initialState, params, css] = args as [
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      any,
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      any,
-      Params,
-      (string | ((p: Params) => string))?,
-    ]
-    return toComponent<State, Params, Event>(
-      view,
-      initialState,
-      params,
-      css,
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    ) as any
-  }
-}
-
-/** Creates a root-level Component with no params or events. Convenience wrapper for `component`. */
-export function application<State>(
-  view: (state: State) => Node<State, never> | NodeGroup<State, never>,
-  initialState: State | Effect<State, never, State>,
-): Component<State, void, never> {
-  return toSimpleComponent<State, never>(view, initialState)
 }

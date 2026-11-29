@@ -9,7 +9,11 @@ const ageLens = lensFromProp<Person>()('age')
 const addressLens = lensFromProp<Person>()('address')
 const streetLens = lensFromProp<Address>()('street')
 
-const person: Person = { name: 'Alice', age: 30, address: { street: '1 Main', city: 'Springfield' } }
+const person: Person = {
+  name: 'Alice',
+  age: 30,
+  address: { street: '1 Main', city: 'Springfield' },
+}
 
 describe('lensFromProp', () => {
   it('gets the correct field', () => {

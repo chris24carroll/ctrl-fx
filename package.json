@@ -1,6 +1,6 @@
 {
   "name": "ctrl-fx",
-  "version": "0.2.0",
+  "version": "1.0.0",
   "description": "A no-dependency, purely functional TypeScript framework for building web applications",
   "type": "module",
   "license": "Apache-2.0",
@@ -26,20 +26,20 @@
   "scripts": {
     "dev": "vite --host",
     "clean": "rm -rf dist",
-    "build": "tsc && vite build --config doc/examples/vite.config.ts doc/examples",
+    "build": "tsc",
+    "//build": "tsc && vite build --config doc/examples/vite.config.ts doc/examples",
     "build:lib": "tsup",
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest --watch",
     "test:coverage": "vitest --coverage",
-    "deploy": "./tools/archive.sh && ./tools/deploy.sh",
     "format": "prettier --write src",
     "format:check": "prettier --check src",
     "lint": "eslint src",
     "lint:fix": "eslint src --fix",
     "typecheck": "tsc --noEmit",
     "examples": "vite doc/examples --open",
-    "docs": "typedoc --entryPoints src/index.ts src/effects.ts src/testing.ts src/dom/index.ts src/dom/components.ts src/db/index.ts src/db/errors.ts src/router.ts src/webcomponent.ts src/utils/result.ts src/utils/lens.ts src/utils/match.ts --tsconfig tsconfig.json",
+    "docs": "typedoc --entryPoints src/index.ts src/effects/index.ts src/testing.ts src/dom/index.ts src/dom/components.ts src/effects/db/index.ts src/effects/db/errors.ts src/extras/index.ts src/webcomponent.ts src/utils/result.ts src/utils/lens.ts --tsconfig tsconfig.json",
     "prepublishOnly": "npm run build:lib"
   },
   "exports": {
@@ -48,28 +48,24 @@
       "import": "./dist/index.js"
     },
     "./db": {
-      "types": "./dist/db/index.d.ts",
-      "import": "./dist/db/index.js"
+      "types": "./dist/effects/db/index.d.ts",
+      "import": "./dist/effects/db/index.js"
     },
     "./dom": {
       "types": "./dist/dom/index.d.ts",
       "import": "./dist/dom/index.js"
     },
     "./effects": {
-      "types": "./dist/effects.d.ts",
-      "import": "./dist/effects.js"
+      "types": "./dist/effects/index.d.ts",
+      "import": "./dist/effects/index.js"
     },
     "./testing": {
       "types": "./dist/testing.d.ts",
       "import": "./dist/testing.js"
     },
-    "./router": {
-      "types": "./dist/router.d.ts",
-      "import": "./dist/router.js"
-    },
-    "./svg": {
-      "types": "./dist/svg.d.ts",
-      "import": "./dist/svg.js"
+    "./extras": {
+      "types": "./dist/extras/index.d.ts",
+      "import": "./dist/extras/index.js"
     },
     "./webcomponent": {
       "types": "./dist/webcomponent.d.ts",
@@ -79,7 +75,9 @@
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "eslint": "^10.4.1",
+    "fake-indexeddb": "^6.2.6",
     "highlight.js": "^11.11.1",
+    "jsdom": "^29.1.1",
     "prettier": "^3.8.3",
     "ts-node": "^10.9.2",
     "tsup": "^8.5.1",
@@ -87,6 +85,6 @@
     "typedoc": "^0.28.19",
     "typescript": "~5.8.3",
     "typescript-eslint": "^8.60.0",
-    "vitest": "^3.2.4"
+    "vitest": "^5.0.2"
   }
 }

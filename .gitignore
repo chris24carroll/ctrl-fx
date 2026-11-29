@@ -1,6 +1,5 @@
 node_modules
 .vite
-.vscode/*
-!.vscode/settings.json
+.vscode
 .DS_Store
 dist

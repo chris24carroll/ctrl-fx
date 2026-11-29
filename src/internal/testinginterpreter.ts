@@ -8,44 +8,55 @@ function seededRandom(callIndex: number): number {
   return (h >>> 0) / 0x100000000
 }
 
-import { generateUuid } from '.'
-import { permission, uuidFromString, type Uuid } from '..'
-import { dbVersion } from '../db'
-import type { DbOperation } from '../db/effects'
-import type { KeyPath } from '../db/keypath'
-import type { DbSetupOperation } from '../db/setup'
+import { generateUuid } from './uuid'
+import { permission, uuidFromString, type Uuid } from '../effects/platform'
+import { dbVersion } from '../effects/db'
+import type { DbOperation } from '../effects/db/effect'
+import type { KeyPath } from '../effects/db/keypath'
+import type { DbSetupOperation } from '../effects/db/setup'
 import {
   serializeIdbKey,
   TestDatabaseData,
   type DbStoreSnapshot,
-} from '../db/testdb'
+  type TestIndex,
+} from '../effects/db/testdb'
 import {
   taskId,
   type Effect,
   type ScrollOptions,
+  type ScrollPosition,
+  type ScrollRestoration,
   type TaskId,
 } from '../effects'
-import { scrollElementError } from '../scroll'
-import type { JsonValue } from '../json'
+import {
+  elementSizeError,
+  type ElementRect,
+  type ElementSize,
+} from '../effects/elementsize'
+import { focusElementError } from '../effects/focus'
+import { scrollElementError } from '../effects/scroll'
+import type { JsonValue } from '../utils/json'
 import type {
   HttpError,
   HttpRequest,
   HttpResponse,
   RequestError,
-} from '../net'
-import { emptyLocation, type InternalLocation } from '../net/location'
+} from '../effects/http'
+import { emptyLocation, type InternalLocation } from '../utils/url/location'
 import { type TestConfig, type TestData } from '../testing'
-import { exhaustivenessCheck } from '../utils'
-import { run as runDbEffect } from '../db/effects'
-import { run as runDbSetupEffect } from '../db/setup'
+import { exhaustivenessCheck } from '../utils/assert'
+import { run as runDbEffect } from '../effects/db/effect'
+import { run as runDbSetupEffect } from '../effects/db/setup'
 import { failure, success, type Result } from '../utils/result'
 import type { Callbacks, Interpreter } from './interpreter'
 import type { RealWindow } from './realdom'
 import { TaskRegistry } from './taskreg'
+import { queryIndex } from './testindex'
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type MutableTestObjectStore = {
   keyPath: KeyPath
+  indexes: Map<string, TestIndex>
   records: Map<string, JsonValue>
   autoIncrementCounter: number
 }
@@ -56,6 +67,7 @@ type MutableTestDb = {
 
 type MutableTestData<Custom> = {
   window: {
+    viewport: { width: number; height: number }
     alerts: any[]
     confirms: { message: string; response: boolean }[]
     confirmResponses: boolean[]
@@ -66,7 +78,7 @@ type MutableTestData<Custom> = {
     }[]
     promptResponses: (string | null)[]
   }
-  navigator: { appBadgeOperations: any[] }
+  navigator: { appBadgeOperations: any[]; online: boolean }
   clipboard: { content: string; writes: string[] }
   document: { title: string | null }
   http: { interactions: any[] }
@@ -77,11 +89,25 @@ type MutableTestData<Custom> = {
   storage: { local: Map<string, string>; session: Map<string, string> }
   navigation: {
     locationHistory: InternalLocation[]
+    scrollRestoration: ScrollRestoration
   }
   scroll: {
     windowScrolls: ScrollOptions[]
     elementScrolls: { selector: string; options: ScrollOptions }[]
+    intoView: string[]
+    position: ScrollPosition
   }
+  focus: {
+    focused: string[]
+    remembered: string[]
+    restored: string[]
+    saved: string[]
+  }
+  mediaQueries: {
+    matching: string[]
+  }
+  elementSizes: Record<string, ElementSize>
+  elementRects: Record<string, readonly ElementRect[]>
   downloads: { filename: string; content: string; contentType: string }[]
   broadcasts: {
     sent: { channel: string; message: unknown }[]
@@ -96,13 +122,17 @@ function snapshotTestData<Custom>(
 ): TestData<Custom> {
   return {
     window: {
+      viewport: { ...acc.window.viewport },
       alerts: [...acc.window.alerts],
       confirms: [...acc.window.confirms],
       confirmResponses: [...acc.window.confirmResponses],
       prompts: [...acc.window.prompts],
       promptResponses: [...acc.window.promptResponses],
     },
-    navigator: { appBadgeOperations: [...acc.navigator.appBadgeOperations] },
+    navigator: {
+      appBadgeOperations: [...acc.navigator.appBadgeOperations],
+      online: acc.navigator.online,
+    },
     clipboard: {
       content: acc.clipboard.content,
       writes: [...acc.clipboard.writes],
@@ -121,6 +151,7 @@ function snapshotTestData<Custom>(
               storeName,
               {
                 keyPath: store.keyPath,
+                indexes: new Map(store.indexes),
                 records: new Map(store.records),
                 autoIncrementCounter: store.autoIncrementCounter,
               } satisfies DbStoreSnapshot,
@@ -135,11 +166,25 @@ function snapshotTestData<Custom>(
     },
     navigation: {
       locationHistory: [...acc.navigation.locationHistory],
+      scrollRestoration: acc.navigation.scrollRestoration,
     },
     scroll: {
       windowScrolls: [...acc.scroll.windowScrolls],
       elementScrolls: [...acc.scroll.elementScrolls],
+      intoView: [...acc.scroll.intoView],
+      position: { ...acc.scroll.position },
     },
+    focus: {
+      focused: [...acc.focus.focused],
+      remembered: [...acc.focus.remembered],
+      restored: [...acc.focus.restored],
+      saved: [...acc.focus.saved],
+    },
+    mediaQueries: {
+      matching: [...acc.mediaQueries.matching],
+    },
+    elementSizes: { ...acc.elementSizes },
+    elementRects: { ...acc.elementRects },
     downloads: [...acc.downloads],
     broadcasts: {
       sent: [...acc.broadcasts.sent],
@@ -187,7 +232,7 @@ class TestScheduler {
   advance<Custom>(
     ms: number,
     acc: MutableTestData<Custom>,
-    broadcastReg: BroadcastChannelRegistry,
+    subscriptions: SubscriptionRegistry,
     window: RealWindow,
     config?: TestConfig,
   ): void {
@@ -213,7 +258,7 @@ class TestScheduler {
         next.taskCallbacks,
         new TaskRegistry(),
         acc,
-        broadcastReg,
+        subscriptions,
         this,
         window,
         config,
@@ -224,42 +269,57 @@ class TestScheduler {
   }
 }
 
-class BroadcastChannelRegistry {
-  private channels: Map<
+/**
+ * The live subscriptions a test's effects have opened: broadcast channels and
+ * media queries both.
+ *
+ * One registry rather than two, keyed by a namespaced string, because the two
+ * differ only in what a delivery carries. The namespace is what keeps a
+ * channel called `theme` apart from a query of the same spelling.
+ */
+class SubscriptionRegistry {
+  /* eslint-disable @typescript-eslint/no-explicit-any */
+  private subscribers: Map<
     string,
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    { handler: (msg: unknown) => Effect<any, any, void>; taskId: TaskId; callbacks: Callbacks<any, any, any> }[]
+    {
+      handler: (msg: unknown) => Effect<any, any, void>
+      taskId: TaskId
+      callbacks: Callbacks<any, any, any>
+    }[]
   > = new Map()
+  /* eslint-enable @typescript-eslint/no-explicit-any */
 
   subscribe(
-    channel: string,
+    key: string,
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     handler: (msg: unknown) => Effect<any, any, void>,
     tskId: TaskId,
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     callbacks: Callbacks<any, any, any>,
   ): void {
-    if (!this.channels.has(channel)) this.channels.set(channel, [])
-    this.channels.get(channel)!.push({ handler, taskId: tskId, callbacks })
+    if (!this.subscribers.has(key)) this.subscribers.set(key, [])
+    this.subscribers.get(key)!.push({ handler, taskId: tskId, callbacks })
   }
 
   unsubscribe(tskId: TaskId): void {
-    for (const [ch, subs] of this.channels) {
-      this.channels.set(ch, subs.filter(s => s.taskId !== tskId))
+    for (const [k, subs] of this.subscribers) {
+      this.subscribers.set(
+        k,
+        subs.filter(s => s.taskId !== tskId),
+      )
     }
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   deliver<Custom>(
-    channel: string,
+    key: string,
     message: unknown,
     acc: MutableTestData<Custom>,
-    broadcastReg: BroadcastChannelRegistry,
+    subscriptions: SubscriptionRegistry,
     scheduler: TestScheduler,
     window: RealWindow,
     config?: TestConfig,
   ): void {
-    const subs = this.channels.get(channel) ?? []
+    const subs = this.subscribers.get(key) ?? []
     for (const sub of subs) {
       // Reuse the subscriber's own callbacks (real getState/setState bound to
       // its component), matching the production interpreter's behavior --
@@ -272,7 +332,7 @@ class BroadcastChannelRegistry {
         },
         new TaskRegistry(),
         acc,
-        broadcastReg,
+        subscriptions,
         scheduler,
         window,
         config,
@@ -280,6 +340,18 @@ class BroadcastChannelRegistry {
     }
   }
 }
+
+const zeroSize: ElementSize = {
+  width: 0,
+  height: 0,
+  scrollWidth: 0,
+  scrollHeight: 0,
+}
+
+/** Namespaced subscription keys, so the two kinds cannot collide. */
+const broadcastKey = (channel: string): string => `broadcast:${channel}`
+const mediaQueryKey = (query: string): string => `mediaquery:${query}`
+const elementSizeKey = (selector: string): string => `elementsize:${selector}`
 
 // eslint-disable-next-line @typescript-eslint/no-empty-object-type
 export function makeTestingInterpreter<Custom = {}>(
@@ -291,9 +363,12 @@ export function makeTestingInterpreter<Custom = {}>(
   getData: () => TestData<Custom>
   advanceTime: (ms: number) => void
   fireBroadcast: (channel: string, message: unknown) => void
+  changeMediaQuery: (query: string, matches: boolean) => void
+  resizeElement: (selector: string, size: Partial<ElementSize>) => void
 } {
   const acc: MutableTestData<Custom> = {
     window: {
+      viewport: { ...initialData.window.viewport },
       alerts: [...initialData.window.alerts],
       confirms: [...initialData.window.confirms],
       confirmResponses: [...initialData.window.confirmResponses],
@@ -302,6 +377,7 @@ export function makeTestingInterpreter<Custom = {}>(
     },
     navigator: {
       appBadgeOperations: [...initialData.navigator.appBadgeOperations],
+      online: initialData.navigator.online,
     },
     clipboard: {
       content: initialData.clipboard.content,
@@ -318,11 +394,25 @@ export function makeTestingInterpreter<Custom = {}>(
     },
     navigation: {
       locationHistory: [...initialData.navigation.locationHistory],
+      scrollRestoration: initialData.navigation.scrollRestoration,
     },
     scroll: {
       windowScrolls: [...initialData.scroll.windowScrolls],
       elementScrolls: [...initialData.scroll.elementScrolls],
+      intoView: [...initialData.scroll.intoView],
+      position: { ...initialData.scroll.position },
     },
+    focus: {
+      focused: [...initialData.focus.focused],
+      remembered: [...initialData.focus.remembered],
+      restored: [...initialData.focus.restored],
+      saved: [...initialData.focus.saved],
+    },
+    mediaQueries: {
+      matching: [...initialData.mediaQueries.matching],
+    },
+    elementSizes: { ...initialData.elementSizes },
+    elementRects: { ...initialData.elementRects },
     downloads: [...initialData.downloads],
     broadcasts: {
       sent: [...initialData.broadcasts.sent],
@@ -337,6 +427,7 @@ export function makeTestingInterpreter<Custom = {}>(
                 storeName,
                 {
                   keyPath: storeSnap.keyPath,
+                  indexes: new Map(storeSnap.indexes),
                   records: new Map(storeSnap.records),
                   autoIncrementCounter: storeSnap.autoIncrementCounter,
                 },
@@ -351,18 +442,72 @@ export function makeTestingInterpreter<Custom = {}>(
   }
 
   const scheduler = new TestScheduler()
-  const broadcastReg = new BroadcastChannelRegistry()
+  const subscriptions = new SubscriptionRegistry()
 
   const interpreter: Interpreter = (effect, callbacks, taskRegistry) => {
-    testingInterpreter(effect, callbacks, taskRegistry, acc, broadcastReg, scheduler, window, config)
+    testingInterpreter(
+      effect,
+      callbacks,
+      taskRegistry,
+      acc,
+      subscriptions,
+      scheduler,
+      window,
+      config,
+    )
   }
 
   return {
     interpreter,
     getData: () => snapshotTestData(acc),
-    advanceTime: (ms: number) => scheduler.advance(ms, acc, broadcastReg, window, config),
+    advanceTime: (ms: number) =>
+      scheduler.advance(ms, acc, subscriptions, window, config),
     fireBroadcast: (channel: string, message: unknown) =>
-      broadcastReg.deliver(channel, message, acc, broadcastReg, scheduler, window, config),
+      subscriptions.deliver(
+        broadcastKey(channel),
+        message,
+        acc,
+        subscriptions,
+        scheduler,
+        window,
+        config,
+      ),
+    /**
+     * Changes what `query` matches and tells its subscribers. The recorded
+     * answer moves too, so a later `matchesMediaQuery` agrees with what the
+     * handler was just told.
+     */
+    changeMediaQuery: (query: string, matches: boolean) => {
+      const matching = acc.mediaQueries.matching.filter(q => q !== query)
+      acc.mediaQueries.matching = matches ? [...matching, query] : matching
+      subscriptions.deliver(
+        mediaQueryKey(query),
+        matches,
+        acc,
+        subscriptions,
+        scheduler,
+        window,
+        config,
+      )
+    },
+    /**
+     * Changes the recorded size of the element `selector` names and tells its
+     * subscribers, so a later `measureElement` agrees with what the handler
+     * was just told.
+     */
+    resizeElement: (selector: string, size: Partial<ElementSize>) => {
+      const next = { ...zeroSize, ...acc.elementSizes[selector], ...size }
+      acc.elementSizes[selector] = next
+      subscriptions.deliver(
+        elementSizeKey(selector),
+        next,
+        acc,
+        subscriptions,
+        scheduler,
+        window,
+        config,
+      )
+    },
   }
 }
 
@@ -371,7 +516,7 @@ function testingInterpreter<State, Event, A, Custom>(
   callbacks: Callbacks<State, Event, A>,
   taskRegistry: TaskRegistry,
   acc: MutableTestData<Custom>,
-  broadcastReg: BroadcastChannelRegistry,
+  subscriptions: SubscriptionRegistry,
   scheduler: TestScheduler,
   window: RealWindow,
   config?: TestConfig,
@@ -392,7 +537,7 @@ function testingInterpreter<State, Event, A, Custom>(
               callbacks,
               taskRegistry,
               acc,
-              broadcastReg,
+              subscriptions,
               scheduler,
               window,
               config,
@@ -401,7 +546,7 @@ function testingInterpreter<State, Event, A, Custom>(
         },
         taskRegistry,
         acc,
-        broadcastReg,
+        subscriptions,
         scheduler,
         window,
         config,
@@ -451,6 +596,12 @@ function testingInterpreter<State, Event, A, Custom>(
           )
           return
         }
+        case 'AfterCommit': {
+          callbacks.afterCommit(effect.operation.input)
+          callbacks.onComplete(undefined as A)
+          return
+        }
+
         case 'Async': {
           // run the inner effect synchronously, ignoring the delay
           testingInterpreter(
@@ -463,7 +614,7 @@ function testingInterpreter<State, Event, A, Custom>(
             },
             taskRegistry,
             acc,
-            broadcastReg,
+            subscriptions,
             scheduler,
             window,
             config,
@@ -472,7 +623,7 @@ function testingInterpreter<State, Event, A, Custom>(
         }
         case 'CancelTask': {
           scheduler.cancel(effect.operation.input)
-          broadcastReg.unsubscribe(effect.operation.input)
+          subscriptions.unsubscribe(effect.operation.input)
           taskRegistry.remove(effect.operation.input)
           callbacks.onComplete(undefined as A)
           return
@@ -518,18 +669,109 @@ function testingInterpreter<State, Event, A, Custom>(
         }
 
         case 'SubscribeToBroadcastChannel': {
-          const { channel, handler, taskId: tskIdInput } = effect.operation.input
+          const {
+            channel,
+            handler,
+            taskId: tskIdInput,
+          } = effect.operation.input
           const tskId = tskIdInput ?? taskId(generateUuid())
           if (tskIdInput) {
-            broadcastReg.unsubscribe(tskIdInput)
+            subscriptions.unsubscribe(tskIdInput)
           }
-          broadcastReg.subscribe(channel, handler, tskId, callbacks)
+          subscriptions.subscribe(
+            broadcastKey(channel),
+            handler,
+            tskId,
+            callbacks,
+          )
           callbacks.onComplete(tskId as A)
           return
         }
 
+        case 'MatchesMediaQuery': {
+          callbacks.onComplete(
+            acc.mediaQueries.matching.includes(
+              effect.operation.input,
+            ) as unknown as A,
+          )
+          return
+        }
+
+        case 'SubscribeToMediaQuery': {
+          const { query, handler, taskId: tskIdInput } = effect.operation.input
+          const tskId = tskIdInput ?? taskId(generateUuid())
+          if (tskIdInput) {
+            subscriptions.unsubscribe(tskIdInput)
+          }
+          subscriptions.subscribe(
+            mediaQueryKey(query),
+            // The handler takes a boolean, and a delivery carries `unknown`:
+            // the registry is shared, so what it stores is the wider type.
+            matches => handler(matches as boolean),
+            tskId,
+            callbacks,
+          )
+          callbacks.onComplete(tskId as A)
+          return
+        }
+
+        case 'MeasureElement': {
+          const selector = effect.operation.input
+          callbacks.onComplete(
+            (window.document.querySelector(selector) === null
+              ? undefined
+              : (acc.elementSizes[selector] ?? zeroSize)) as A,
+          )
+          return
+        }
+
+        case 'MeasureElements': {
+          callbacks.onComplete(
+            (acc.elementRects[effect.operation.input] ?? []) as A,
+          )
+          return
+        }
+
+        case 'ObserveElementSize': {
+          const {
+            selector,
+            handler,
+            taskId: tskIdInput,
+          } = effect.operation.input
+          const tskId = tskIdInput ?? taskId(generateUuid())
+          if (tskIdInput) {
+            subscriptions.unsubscribe(tskIdInput)
+          }
+          if (window.document.querySelector(selector) === null) {
+            callbacks.onComplete(failure(elementSizeError(selector)) as A)
+            return
+          }
+          subscriptions.subscribe(
+            elementSizeKey(selector),
+            size => handler(size as ElementSize),
+            tskId,
+            callbacks,
+          )
+          callbacks.onComplete(success(tskId) as A)
+          return
+        }
+
         case 'ScrollWindow': {
+          const { top, left } = effect.operation.input
           acc.scroll.windowScrolls.push(effect.operation.input)
+          acc.scroll.position = {
+            top: top ?? acc.scroll.position.top,
+            left: left ?? acc.scroll.position.left,
+          }
+          callbacks.onComplete(undefined as A)
+          return
+        }
+        case 'GetWindowScrollPosition': {
+          callbacks.onComplete({ ...acc.scroll.position } as A)
+          return
+        }
+        case 'SetScrollRestoration': {
+          acc.navigation.scrollRestoration = effect.operation.input
           callbacks.onComplete(undefined as A)
           return
         }
@@ -545,6 +787,43 @@ function testingInterpreter<State, Event, A, Custom>(
           }
           return
         }
+        case 'ScrollIntoView': {
+          const { selector } = effect.operation.input
+          if (window.document.querySelector(selector) === null) {
+            callbacks.onComplete(failure(scrollElementError(selector)) as A)
+          } else {
+            acc.scroll.intoView.push(selector)
+            callbacks.onComplete(success(undefined) as A)
+          }
+          return
+        }
+        case 'FocusElement': {
+          const selector = effect.operation.input
+          if (window.document.querySelector(selector) === null) {
+            callbacks.onComplete(failure(focusElementError(selector)) as A)
+          } else {
+            acc.focus.focused.push(selector)
+            callbacks.onComplete(success(undefined) as A)
+          }
+          return
+        }
+        case 'RememberFocus': {
+          acc.focus.remembered.push(effect.operation.input)
+          if (!acc.focus.saved.includes(effect.operation.input)) {
+            acc.focus.saved.push(effect.operation.input)
+          }
+          callbacks.onComplete(undefined as A)
+          return
+        }
+        case 'RestoreFocus': {
+          const at = acc.focus.saved.indexOf(effect.operation.input)
+          if (at >= 0) {
+            acc.focus.saved.splice(at, 1)
+            acc.focus.restored.push(effect.operation.input)
+          }
+          callbacks.onComplete(undefined as A)
+          return
+        }
         case 'FireEvent': {
           callbacks.onFireEvent(effect.operation.input)
           callbacks.onComplete(undefined as A)
@@ -554,10 +833,19 @@ function testingInterpreter<State, Event, A, Custom>(
           callbacks.onComplete(callbacks.getState() as unknown as A)
           return
         }
+        case 'IsOnline': {
+          callbacks.onComplete(acc.navigator.online as A)
+          return
+        }
+        case 'GetViewportSize': {
+          callbacks.onComplete({ ...acc.window.viewport } as A)
+          return
+        }
         case 'GetTime': {
           const callIndex = acc.clock.calls.length
           const scripted = config?.clock.values ?? []
-          const value = callIndex < scripted.length ? scripted[callIndex] : new Date(0)
+          const value =
+            callIndex < scripted.length ? scripted[callIndex] : new Date(0)
           acc.clock.calls.push(value)
           callbacks.onComplete(value as A)
           return
@@ -565,9 +853,10 @@ function testingInterpreter<State, Event, A, Custom>(
         case 'GetRandom': {
           const callIndex = acc.random.calls.length
           const scripted = config?.random.values ?? []
-          const value = callIndex < scripted.length
-            ? scripted[callIndex]
-            : seededRandom(callIndex)
+          const value =
+            callIndex < scripted.length
+              ? scripted[callIndex]
+              : seededRandom(callIndex)
           acc.random.calls.push(value)
           callbacks.onComplete(value as A)
           return
@@ -620,7 +909,7 @@ function testingInterpreter<State, Event, A, Custom>(
             },
             taskRegistry,
             acc,
-            broadcastReg,
+            subscriptions,
             scheduler,
             window,
             config,
@@ -638,7 +927,7 @@ function testingInterpreter<State, Event, A, Custom>(
             },
             taskRegistry,
             acc,
-            broadcastReg,
+            subscriptions,
             scheduler,
             window,
             config,
@@ -734,9 +1023,13 @@ function testingInterpreter<State, Event, A, Custom>(
           if (!acc.db.databases.has(db)) {
             const mutableDb: MutableTestDb = { stores: new Map() }
             acc.db.databases.set(db, mutableDb)
-            runDbSetupEffect(setup(dbVersion(0)), makeSetupInterpreter(mutableDb), _r => {
-              callbacks.onComplete(success(undefined) as A)
-            })
+            runDbSetupEffect(
+              setup(dbVersion(0)),
+              makeSetupInterpreter(mutableDb),
+              _r => {
+                callbacks.onComplete(success(undefined) as A)
+              },
+            )
           } else {
             callbacks.onComplete(success(undefined) as A)
           }
@@ -761,8 +1054,14 @@ function testingInterpreter<State, Event, A, Custom>(
         }
 
         case 'UpdateState': {
+          callbacks.setState(effect.operation.input(callbacks.getState()))
+          callbacks.onComplete(undefined as A)
+          return
+        }
+
+        case 'PerformViewTransition': {
           callbacks.setState(effect.operation.input(callbacks.getState()), {
-            transition: effect.operation.transition,
+            transition: true,
           })
           callbacks.onComplete(undefined as A)
           return
@@ -796,6 +1095,7 @@ function makeSetupInterpreter(
       case 'CreateObjectStore': {
         mutableDb.stores.set(op.objectStore, {
           keyPath: op.keyPath,
+          indexes: new Map(),
           records: new Map(),
           autoIncrementCounter: 1,
         })
@@ -803,6 +1103,16 @@ function makeSetupInterpreter(
         return
       }
       case 'CreateIndex': {
+        const store = requireStore(mutableDb, op.objectStore)
+        if (store.indexes.has(op.index)) {
+          throw new Error(
+            `Index '${op.index}' already exists on '${op.objectStore}'`,
+          )
+        }
+        store.indexes.set(op.index, {
+          keyPath: op.keyPath,
+          unique: op.unique,
+        })
         onComplete(undefined)
         return
       }
@@ -812,6 +1122,12 @@ function makeSetupInterpreter(
         return
       }
       case 'DeleteIndex': {
+        const store = requireStore(mutableDb, op.objectStore)
+        if (!store.indexes.delete(op.index)) {
+          throw new Error(
+            `Index '${op.index}' not found on '${op.objectStore}'`,
+          )
+        }
         onComplete(undefined)
         return
       }
@@ -820,7 +1136,7 @@ function makeSetupInterpreter(
         return
       }
       case 'GetIndexNames': {
-        onComplete([])
+        onComplete([...requireStore(mutableDb, op.objectStore).indexes.keys()])
         return
       }
       case 'RunDbEffect': {
@@ -855,6 +1171,17 @@ function makeDbInterpreter(
       case 'GetAll': {
         const store = requireStore(mutableDb, op.objectStore)
         onComplete([...store.records.values()])
+        return
+      }
+      case 'GetAllFromIndex': {
+        const store = requireStore(mutableDb, op.objectStore)
+        const index = store.indexes.get(op.index)
+        if (!index) {
+          throw new Error(
+            `Index '${op.index}' not found on '${op.objectStore}'`,
+          )
+        }
+        onComplete(queryIndex(store.records, index, op.query))
         return
       }
       case 'Delete': {

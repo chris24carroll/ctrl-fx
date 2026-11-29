@@ -1,3 +1,28 @@
+/**
+ * Structural mirrors of the DOM nodes the runtime touches.
+ *
+ * Declared here rather than taken from `lib.dom` so the runtime can be handed a
+ * fake in tests, and so the framework's own types do not vary with the
+ * platform's. Each one is a *subset* of the real interface: a real `Element` is
+ * assignable to `RealElement`, and not the other way round, which is the
+ * direction that matters. `realdom.test.ts` pins that.
+ *
+ * Two prefixes appear in this codebase and they mean different things:
+ *
+ * - `Real*` (here) is the actual DOM, as opposed to the virtual nodes in
+ *   `vdom.ts`. It answers "is this the browser's node or ours?".
+ * - `Raw*` (in `dom/events.ts`) is an event before decoding, as opposed to the
+ *   payload a handler receives. It answers "has this been decoded yet?".
+ *
+ * Per-event shapes are not here: each decoder in `dom/events.ts` names the raw
+ * shape it expects, so that knowledge sits with the code that uses it.
+ */
+import type { RawDocument, RawEvent, RawWindow } from '../dom/events'
+import type { RawLocation } from '../utils/url/location'
+
+/** Options both `addEventListener` overloads take. */
+type ListenerOptions = { capture?: boolean; passive?: boolean }
+
 export type RealElement = {
   readonly previousSibling: RealNode | null
   readonly tagName: string
@@ -8,12 +33,12 @@ export type RealElement = {
   scrollTo(options: { top?: number; left?: number; behavior?: string }): void
   addEventListener(
     type: string,
-    listener: (event: RealEvent) => void,
-    options: { capture?: boolean; passive?: boolean },
+    listener: (event: RawEvent) => void,
+    options: ListenerOptions,
   ): void
   removeEventListener(
     type: string,
-    listener: (event: RealEvent) => void,
+    listener: (event: RawEvent) => void,
     useCapture: boolean,
   ): void
   remove(): void
@@ -33,268 +58,11 @@ export type RealTextNode = {
 
 export type RealNode = RealElement | RealTextNode
 
-export type RealHTMLInputElement = {
-  tagName: 'INPUT'
-  value: string
-  checked: boolean
-  selectionStart: number | null
-  selectionEnd: number | null
-}
-
-export type RealHTMLSelectElement = {
-  tagName: 'SELECT'
-  value: string
-}
-
-export type RealHTMLTextAreaElement = {
-  tagName: 'TEXTAREA'
-  value: string
-  selectionStart: number
-  selectionEnd: number
-}
-
-export type RealHTMLDivElement = {
-  tagName: 'DIV'
-  innerText: string
-}
-
-export type RealHTMLOtherElement = {
-  tagName: 'OTHER'
-}
-
-export type RealEventTarget =
-  | RealHTMLDivElement
-  | RealHTMLInputElement
-  | RealHTMLSelectElement
-  | RealHTMLTextAreaElement
-  | RealHTMLOtherElement
-
-export type RealTouch = {
-  clientX: number
-  clientY: number
-  pageX: number
-  pageY: number
-}
-
-export type RealTouchList = {
-  readonly length: number
-  item(index: number): RealTouch | null
-  [index: number]: Touch
-}
-
-export type RealTouchStartEvent = {
-  type: 'touchstart'
-  touches: RealTouchList
-  target: RealEventTarget | null
-  preventDefault(): void
-  stopImmediatePropagation(): void
-  eventPhase: number
-}
-export type RealTouchMoveEvent = {
-  type: 'touchmove'
-  touches: RealTouchList
-  target: RealEventTarget | null
-  preventDefault(): void
-  stopImmediatePropagation(): void
-  eventPhase: number
-}
-export type RealTouchEndEvent = {
-  type: 'touchend'
-  touches: RealTouchList
-  target: RealEventTarget | null
-  preventDefault(): void
-  stopImmediatePropagation(): void
-  eventPhase: number
-}
-export type RealTouchCancelEvent = {
-  type: 'touchcancel'
-  touches: RealTouchList
-  target: RealEventTarget | null
-  preventDefault(): void
-  stopImmediatePropagation(): void
-  eventPhase: number
-}
-
-export type RealTouchEvent =
-  | RealTouchStartEvent
-  | RealTouchMoveEvent
-  | RealTouchEndEvent
-  | RealTouchCancelEvent
-
-export type RealKeyUpEvent = {
-  type: 'keyup'
-  key: string
-  code: string
-  shiftKey: boolean
-  ctrlKey: boolean
-  altKey: boolean
-  metaKey: boolean
-  target: RealEventTarget | null
-  preventDefault(): void
-  stopImmediatePropagation(): void
-  eventPhase: number
-}
-export type RealKeyDownEvent = {
-  type: 'keydown'
-  key: string
-  code: string
-  shiftKey: boolean
-  ctrlKey: boolean
-  altKey: boolean
-  metaKey: boolean
-  target: RealEventTarget | null
-  preventDefault(): void
-  stopImmediatePropagation(): void
-  eventPhase: number
-}
-export type RealKeyPressEvent = {
-  type: 'keypress'
-  key: string
-  code: string
-  shiftKey: boolean
-  ctrlKey: boolean
-  altKey: boolean
-  metaKey: boolean
-  target: RealEventTarget | null
-  preventDefault(): void
-  stopImmediatePropagation(): void
-  eventPhase: number
-}
-
-export type RealKeyboardEvent =
-  | RealKeyUpEvent
-  | RealKeyDownEvent
-  | RealKeyPressEvent
-
-export type RealFocusEvent = {
-  type: 'focus'
-  target: RealEventTarget | null
-  preventDefault(): void
-  stopImmediatePropagation(): void
-  eventPhase: number
-}
-
-export type RealBlurEvent = {
-  type: 'blur'
-  target: RealEventTarget | null
-  preventDefault(): void
-  stopImmediatePropagation(): void
-  eventPhase: number
-}
-
-export type RealDblClickEvent = {
-  type: 'dblclick'
-  target: RealEventTarget | null
-  preventDefault(): void
-  stopImmediatePropagation(): void
-  eventPhase: number
-}
-
-export type RealMouseMoveEvent = {
-  type: 'mousemove'
-  clientX: number
-  clientY: number
-  pageX: number
-  pageY: number
-  movementX: number
-  movementY: number
-  target: RealEventTarget | null
-  preventDefault(): void
-  stopImmediatePropagation(): void
-  eventPhase: number
-}
-
-export type RealWheelEvent = {
-  type: 'wheel'
-  deltaX: number
-  deltaY: number
-  deltaZ: number
-  deltaMode: number
-  target: RealEventTarget | null
-  preventDefault(): void
-  stopImmediatePropagation(): void
-  eventPhase: number
-}
-
-export type RealMouseEnterEvent = {
-  type: 'mouseenter'
-  target: RealEventTarget | null
-  preventDefault(): void
-  stopImmediatePropagation(): void
-  eventPhase: number
-}
-
-export type RealMouseLeaveEvent = {
-  type: 'mouseleave'
-  target: RealEventTarget | null
-  preventDefault(): void
-  stopImmediatePropagation(): void
-  eventPhase: number
-}
-
-export type RealScrollEvent = {
-  type: 'scroll'
-  target: RealEventTarget | null
-  preventDefault(): void
-  stopImmediatePropagation(): void
-  eventPhase: number
-}
-
-export type RealScrollEndEvent = {
-  type: 'scrollend'
-  target: RealEventTarget | null
-  preventDefault(): void
-  stopImmediatePropagation(): void
-  eventPhase: number
-}
-
-export type RealChangeEvent = {
-  type: 'change'
-  target: RealEventTarget | null
-  preventDefault(): void
-  stopImmediatePropagation(): void
-  eventPhase: number
-}
-
-export type RealPopStateEvent = {
-  type: 'popstate'
-  /**
-   * Whether the browser already ran its own visual transition for this
-   * traversal. Optional because only some browsers report it -- absent reads
-   * as false, which is the safe direction.
-   */
-  hasUAVisualTransition?: boolean
-  target: RealEventTarget | null
-  preventDefault(): void
-  stopImmediatePropagation(): void
-  eventPhase: number
-}
-
-export type OtherEvent = {
-  type: 'other'
-  target: RealEventTarget | null
-  preventDefault(): void
-  stopImmediatePropagation(): void
-  eventPhase: number
-}
-
-export type RealEvent =
-  | RealPopStateEvent
-  | RealTouchEvent
-  | RealKeyboardEvent
-  | RealFocusEvent
-  | RealBlurEvent
-  | RealDblClickEvent
-  | RealMouseEnterEvent
-  | RealMouseLeaveEvent
-  | RealMouseMoveEvent
-  | RealScrollEvent
-  | RealScrollEndEvent
-  | RealWheelEvent
-  | RealChangeEvent
-  | OtherEvent
-
-export type RealDocument = {
+/**
+ * Built on `RawDocument` rather than repeating its members, so the narrow view
+ * a decoder gets and the full view the runtime gets cannot drift apart.
+ */
+export type RealDocument = RawDocument & {
   createTextNode(text: string): RealTextNode
   getElementById(id: string): RealElement | null
   querySelector(selector: string): RealElement | null
@@ -307,42 +75,33 @@ export type RealDocument = {
    * something needs them.
    */
   startViewTransition?(callback: () => void): void
-  readonly visibilityState: 'visible' | 'hidden'
   addEventListener(
     type: string,
-    listener: (event: RealEvent) => void,
-    options: { capture?: boolean; passive?: boolean },
+    listener: (event: RawEvent) => void,
+    options: ListenerOptions,
   ): void
   removeEventListener(
     type: string,
-    listener: (event: RealEvent) => void,
+    listener: (event: RawEvent) => void,
     useCapture: boolean,
   ): void
 }
 
-export type RealLocation = {
-  protocol: string
-  hostname: string
-  port: string
-  pathname: string
-  search: string
-  hash: string
-}
+/** The browser's location. Defined with the other URL types; named here too. */
+export type RealLocation = RawLocation
 
-export type RealWindow = {
+/** Built on `RawWindow`, for the same reason as `RealDocument`. */
+export type RealWindow = RawWindow & {
   document: RealDocument
   addEventListener(
     type: string,
-    listener: (event: RealEvent) => void,
-    options: { capture?: boolean; passive?: boolean },
+    listener: (event: RawEvent) => void,
+    options: ListenerOptions,
   ): void
   removeEventListener(
     type: string,
-    listener: (event: RealEvent) => void,
+    listener: (event: RawEvent) => void,
     useCapture: boolean,
   ): void
-  dispatchEvent(event: Event): void
-  innerWidth: number
-  innerHeight: number
-  location: RealLocation
+  dispatchEvent(event: RawEvent): void
 }

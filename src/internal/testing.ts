@@ -1,8 +1,26 @@
+/**
+ * The test harness: a fake window, a way to drive an application, and
+ * assertions over the tree it renders.
+ *
+ * The fake DOM itself lives in `fakedom.ts`. The dispatchers below build plain
+ * object literals for events, which is what a decoder reads.
+ */
+import {
+  FakeDocument as Document,
+  FakeElementNode as ElementNode,
+  FakeNode as Node,
+  FakeTextNode as TextNode,
+  type ViewTransitionMode,
+} from './fakedom'
+import type { PointerData, RawEvent } from '../dom/events'
 import type { Attr } from '../dom/attrs'
 import type { Component } from '../dom/components'
 import { pure } from '../effects'
 import {
+  defaultTestConfig,
   newTestData,
+  type ClickModifiers,
+  type KeyOptions,
   type DomElement,
   type DomNode,
   type Interaction,
@@ -11,564 +29,12 @@ import {
   type TestConfig,
   type TestData,
 } from '../testing'
-import { type NonEmptyArray } from '../utils'
-import { exhaustivenessCheck } from '../utils'
+import { type NonEmptyArray } from '../utils/types'
+import { exhaustivenessCheck } from '../utils/assert'
 import { ComponentManager } from './cmpmgr'
 import type { RealElement, RealWindow } from './realdom'
 import { noopStyleRegistry } from './styleregistry'
 import { makeTestingInterpreter } from './testinginterpreter'
-
-abstract class Node {
-  previousSibling: Node | null = null
-  nextSibling: Node | null = null
-  parentNode: ElementNode | null = null
-
-  remove(): void {
-    if (this.previousSibling) {
-      this.previousSibling.nextSibling = this.nextSibling
-    } else {
-      if (this.parentNode) {
-        this.parentNode.firstChild = this.nextSibling
-      }
-    }
-
-    if (this.nextSibling) {
-      this.nextSibling.previousSibling = this.previousSibling
-    }
-
-    // Clear our own links too, not just the neighbours'. insertBefore only
-    // reassigns previousSibling when the anchor has one, and insertAfter only
-    // reassigns nextSibling when the anchor has one -- so a node re-inserted
-    // at the head or tail of its new parent would otherwise keep a pointer
-    // into the chain it just left, splicing the two lists together.
-    this.previousSibling = null
-    this.nextSibling = null
-    this.parentNode = null
-  }
-
-  insertBefore(node: Node | string): Node {
-    const newNode = typeof node === 'string' ? new TextNode(node) : node
-
-    // If newNode is already attached elsewhere in the tree (e.g. being moved
-    // to a new position within the same parent, as when reordering siblings
-    // with stable identity), detach it first. Otherwise the node it used to
-    // point to is left with a stale sibling pointer back to it, corrupting
-    // the sibling chain into a cycle.
-    newNode.remove()
-
-    if (this.previousSibling) {
-      this.previousSibling.nextSibling = newNode
-      newNode.previousSibling = this.previousSibling
-    } else {
-      if (this.parentNode) {
-        this.parentNode.firstChild = newNode
-      }
-    }
-
-    newNode.nextSibling = this
-    newNode.parentNode = this.parentNode
-    this.previousSibling = newNode
-    return newNode
-  }
-
-  insertAfter(node: Node | string): Node {
-    const newNode = typeof node === 'string' ? new TextNode(node) : node
-
-    // See insertBefore: detach first so moving an already-attached node
-    // doesn't leave a stale sibling pointer at its old position.
-    newNode.remove()
-
-    if (this.nextSibling) {
-      this.nextSibling.previousSibling = newNode
-      newNode.nextSibling = this.nextSibling
-    }
-
-    newNode.previousSibling = this
-    newNode.parentNode = this.parentNode
-    this.nextSibling = newNode
-    return newNode
-  }
-
-  before(...nodes: (Node | string)[]): void {
-    // eslint-disable-next-line @typescript-eslint/no-this-alias
-    let current: Node = this
-
-    for (let i = nodes.length - 1; i >= 0; i--) {
-      current = current.insertBefore(nodes[i])
-    }
-  }
-  after(...nodes: (Node | string)[]): void {
-    // eslint-disable-next-line @typescript-eslint/no-this-alias
-    let current: Node = this
-
-    for (let i = 0; i < nodes.length; i++) {
-      current = current.insertAfter(nodes[i])
-    }
-  }
-}
-
-class TextNode extends Node {
-  nodeValue: string
-  constructor(nodeValue: string) {
-    super()
-    this.nodeValue = nodeValue
-  }
-}
-
-class ElementNode extends Node {
-  tagName: string
-  /** null for the HTML namespace, matching the browser's Element.namespaceURI only for elements this fake document creates. */
-  namespaceURI: string | null
-  attributes: { [key: string]: string } = {}
-  firstChild: Node | null = null
-  scrollTop: number = 0
-  scrollLeft: number = 0
-
-  scrollTo(options: { top?: number; left?: number; behavior?: string }): void {
-    if (options.top !== undefined) this.scrollTop = options.top
-    if (options.left !== undefined) this.scrollLeft = options.left
-  }
-
-  eventListeners: {
-    type: string
-    listener: (event: Event) => void
-    options: { capture?: boolean; passive?: boolean }
-  }[] = []
-
-  constructor(tagName: string, namespaceURI: string | null = null) {
-    super()
-    this.tagName = tagName
-    this.namespaceURI = namespaceURI
-  }
-  removeAttribute(name: string): void {
-    delete this.attributes[name]
-  }
-  setAttribute(name: string, value: string): void {
-    this.attributes[name] = value
-  }
-
-  lastChild(): Node | null {
-    let child = this.firstChild
-    while (child && child.nextSibling) {
-      child = child.nextSibling
-    }
-    return child
-  }
-
-  append(...nodes: Node[]): void {
-    if (nodes.length === 0) {
-      return
-    }
-
-    let last = this.lastChild()
-
-    if (!last) {
-      // Detach first, exactly as insertBefore/insertAfter do: appending a node
-      // that is still attached elsewhere -- which is what re-parenting a view
-      // into a freshly built wrapper does -- would otherwise leave it in both
-      // parents' chains at once.
-      const first = nodes[0]
-      first.remove()
-      this.firstChild = first
-      first.parentNode = this
-      nodes = nodes.slice(1)
-      last = first
-    }
-
-    last.after(...nodes)
-  }
-
-  prepend(...nodes: Node[]): void {
-    if (this.firstChild) {
-      this.firstChild.before(...nodes)
-    } else {
-      this.append(...nodes)
-    }
-  }
-
-  addEventListener(
-    type: string,
-    listener: (event: Event) => void,
-    options: { capture?: boolean; passive?: boolean },
-  ): void {
-    this.eventListeners.push({
-      type,
-      listener,
-      options,
-    })
-  }
-
-  removeEventListener(
-    type: string,
-    listener: (event: Event) => void,
-    useCapture: boolean,
-  ): void {
-    this.eventListeners = this.eventListeners.filter(el => {
-      return !(
-        el.type === type &&
-        el.listener === listener &&
-        (useCapture ? el.options.capture : !el.options.capture)
-      )
-    })
-  }
-
-  private matchesSelector(selector: string): boolean {
-    const parts = parseSelector(selector)
-    return matchesSelectorSequence(this, parts)
-  }
-
-  private traverseAndCollect(selector: string, result: ElementNode[]): void {
-    if (this.matchesSelector(selector)) {
-      result.push(this)
-    }
-    let child = this.firstChild
-    while (child) {
-      if (child instanceof ElementNode) {
-        child.traverseAndCollect(selector, result)
-      }
-      child = child.nextSibling
-    }
-  }
-
-  querySelector(selector: string): ElementNode | null {
-    const results = this.querySelectorAll(selector)
-    return results.length > 0 ? results[0] : null
-  }
-
-  querySelectorAll(selector: string): ElementNode[] {
-    const result: ElementNode[] = []
-    this.traverseAndCollect(selector, result)
-    return result
-  }
-}
-
-abstract class EventTarget {
-  tagName: string
-  constructor(tagName: string) {
-    this.tagName = tagName
-  }
-}
-
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
-class HTMLInputELementTarget extends EventTarget {
-  value: string
-  selectionStart: number | null = null
-  selectionEnd: number | null = null
-  constructor(value: string) {
-    super('INPUT')
-    this.value = value
-  }
-}
-
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
-class HTMLTextareaElementTarget extends EventTarget {
-  value: string
-  selectionStart: number = 0
-  selectionEnd: number = 0
-  constructor(value: string) {
-    super('TEXTAREA')
-    this.value = value
-  }
-}
-
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
-class HTMLDivElementTarget extends EventTarget {
-  innerText: string = ''
-  constructor() {
-    super('DIV')
-  }
-}
-
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
-class HTMLOtherTarget extends EventTarget {
-  constructor() {
-    super('OTHER')
-  }
-}
-
-abstract class Event {
-  readonly type: string
-  eventPhase: number
-  defaultPrevented: boolean = false
-  propagationStopped: boolean = false
-  target: EventTarget | null
-  constructor(type: string, target: EventTarget | null, eventPhase: number) {
-    this.type = type
-    this.target = target
-    this.eventPhase = eventPhase
-  }
-  preventDefault(): void {
-    this.defaultPrevented = true
-  }
-
-  stopImmediatePropagation(): void {
-    this.propagationStopped = true
-  }
-}
-
-class Touch {
-  clientX: number
-  clientY: number
-  pageX: number
-  pageY: number
-
-  constructor(clientX: number, clientY: number, pageX: number, pageY: number) {
-    this.clientX = clientX
-    this.clientY = clientY
-    this.pageX = pageX
-    this.pageY = pageY
-  }
-}
-
-class TouchList {
-  readonly length: number;
-
-  [index: number]: Touch
-
-  constructor(items: Touch[]) {
-    this.length = items.length
-    for (let i = 0; i < items.length; i++) {
-      this[i] = items[i]
-    }
-  }
-
-  item(index: number): Touch | null {
-    return this[index] ?? null
-  }
-}
-
-abstract class TouchEvent extends Event {
-  constructor(type: string, target: EventTarget | null, eventPhase: number) {
-    super(type, target, eventPhase)
-  }
-}
-
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
-class TouchStartEvent extends TouchEvent {
-  touches: TouchList
-
-  constructor(
-    eventPhase: number,
-    touches: TouchList,
-    target: EventTarget | null,
-  ) {
-    super('touchstart', target, eventPhase)
-    this.touches = touches
-    this.eventPhase = eventPhase
-  }
-}
-
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
-class TouchMoveEvent extends TouchEvent {
-  touches: TouchList
-
-  constructor(
-    eventPhase: number,
-    touches: TouchList,
-    target: EventTarget | null,
-  ) {
-    super('touchmove', target, eventPhase)
-    this.touches = touches
-    this.eventPhase = eventPhase
-  }
-}
-
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
-class TouchEndEvent extends TouchEvent {
-  touches: TouchList
-
-  constructor(
-    eventPhase: number,
-    touches: TouchList,
-    target: EventTarget | null,
-  ) {
-    super('touchend', target, eventPhase)
-    this.touches = touches
-    this.eventPhase = eventPhase
-  }
-}
-
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
-class TouchCancelEvent extends TouchEvent {
-  touches: TouchList
-
-  constructor(
-    eventPhase: number,
-    touches: TouchList,
-    target: EventTarget | null,
-  ) {
-    super('touchcancel', target, eventPhase)
-    this.touches = touches
-    this.eventPhase = eventPhase
-  }
-}
-
-abstract class KeyEvent extends Event {
-  key: string
-  code: string
-  shiftKey = false
-  ctrlKey = false
-  altKey = false
-  metaKey = false
-
-  constructor(
-    type: string,
-    key: string,
-    code: string,
-    target: EventTarget | null,
-    eventPhase: number,
-  ) {
-    super(type, target, eventPhase)
-    this.key = key
-    this.code = code
-    this.target = target
-  }
-}
-
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
-class KeyUpEvent extends KeyEvent {
-  constructor(
-    key: string,
-    code: string,
-    target: EventTarget | null,
-    eventPhase: number,
-  ) {
-    super('keyup', key, code, target, eventPhase)
-  }
-}
-
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
-class KeyDownEvent extends KeyEvent {
-  constructor(
-    key: string,
-    code: string,
-    target: EventTarget | null,
-    eventPhase: number,
-  ) {
-    super('keydown', key, code, target, eventPhase)
-  }
-}
-
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
-class KeyPressEvent extends KeyEvent {
-  constructor(
-    key: string,
-    code: string,
-    target: EventTarget | null,
-    eventPhase: number,
-  ) {
-    super('keypress', key, code, target, eventPhase)
-  }
-}
-
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
-class OtherEvent extends Event {
-  constructor(target: EventTarget | null, eventPhase: number) {
-    super('other', target, eventPhase)
-  }
-}
-
-export type ViewTransitionMode = 'sync' | 'manual'
-
-class Document {
-  head = this.createElement('head')
-  body = this.createElement('body')
-  visibilityState: 'visible' | 'hidden' = 'visible'
-
-  /**
-   * How startViewTransition behaves. 'sync' runs the callback immediately, so
-   * ctrl-fx/testing stays deterministic and an app that swaps updateState for
-   * updateStateWithViewTransition sees no change in its tests. 'manual' queues callbacks for
-   * flushViewTransitions, which is what it takes to test the commit queue --
-   * the interesting behaviour all lives in the window between the call and
-   * the callback, and a synchronous stub has no such window.
-   */
-  viewTransitionMode: ViewTransitionMode = 'sync'
-
-  private pendingViewTransitions: (() => void)[] = []
-
-  /** Number of startViewTransition calls so far -- coalescing is counted here. */
-  viewTransitionCount = 0
-
-  startViewTransition(callback: () => void): void {
-    this.viewTransitionCount++
-    if (this.viewTransitionMode === 'sync') {
-      callback()
-    } else {
-      this.pendingViewTransitions.push(callback)
-    }
-  }
-
-  /** Runs the callbacks queued in 'manual' mode, oldest first. */
-  flushViewTransitions(): void {
-    const pending = this.pendingViewTransitions
-    this.pendingViewTransitions = []
-    pending.forEach(callback => callback())
-  }
-
-  private documentEventListeners: {
-    type: string
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    listener: (event: any) => void
-    options: { capture?: boolean; passive?: boolean }
-  }[] = []
-
-  createTextNode(text: string): TextNode {
-    return new TextNode(text)
-  }
-
-  getElementById(id: string): ElementNode | null {
-    return this.body.querySelector('#' + id)
-  }
-
-  querySelector(selector: string): ElementNode | null {
-    return this.body.querySelector(selector)
-  }
-
-  createElement(tag: string): ElementNode {
-    // A browser rejects a tag name containing '/' or ':' with
-    // InvalidCharacterError, and so does this. Applications can now name their
-    // own elements, so a typo'd or namespace-prefixed tag reaching
-    // createElement should fail here rather than quietly producing an element
-    // no browser would accept. Narrower than the XML Name production a browser
-    // allows, but wide enough for HTML and custom-element names.
-    if (!/^[A-Za-z][A-Za-z0-9._-]*$/.test(tag)) {
-      throw new Error(
-        `InvalidCharacterError: the tag name provided ('${tag}') is not a valid name`,
-      )
-    }
-    return new ElementNode(tag)
-  }
-
-  createElementNS(namespace: string, tag: string): ElementNode {
-    return new ElementNode(tag, namespace)
-  }
-
-  addEventListener(
-    type: string,
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    listener: (event: any) => void,
-    options: { capture?: boolean; passive?: boolean },
-  ): void {
-    this.documentEventListeners.push({ type, listener, options })
-  }
-
-  removeEventListener(
-    type: string,
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    listener: (event: any) => void,
-    useCapture: boolean,
-  ): void {
-    this.documentEventListeners = this.documentEventListeners.filter(
-      el =>
-        !(
-          el.type === type &&
-          el.listener === listener &&
-          (useCapture ? el.options.capture : !el.options.capture)
-        ),
-    )
-  }
-}
 
 export type RealLocation = {
   protocol: string
@@ -593,13 +59,13 @@ export class Window {
   }
   eventListeners: {
     type: string
-    listener: (event: Event) => void
+    listener: (event: RawEvent) => void
     options: { capture?: boolean; passive?: boolean }
   }[] = []
 
   addEventListener(
     type: string,
-    listener: (event: Event) => void,
+    listener: (event: RawEvent) => void,
     options: { capture?: boolean; passive?: boolean },
   ): void {
     this.eventListeners.push({
@@ -619,12 +85,12 @@ export class Window {
     this.eventListeners
       .filter(el => el.type === event.type)
       .slice()
-      .forEach(el => el.listener(event as unknown as Event))
+      .forEach(el => el.listener(event as unknown as RawEvent))
   }
 
   removeEventListener(
     type: string,
-    listener: (event: Event) => void,
+    listener: (event: RawEvent) => void,
     useCapture: boolean,
   ): void {
     this.eventListeners = this.eventListeners.filter(el => {
@@ -666,11 +132,16 @@ export function serializeDom(doc: Document): TestableDom {
   }
 }
 
-function dispatchClick(element: ElementNode): void {
+function dispatchClick(element: ElementNode, modifiers: ClickModifiers): void {
   const syntheticEvent = {
     type: 'click',
     target: null,
     eventPhase: 2,
+    button: modifiers.button ?? 0,
+    shiftKey: modifiers.shiftKey ?? false,
+    ctrlKey: modifiers.ctrlKey ?? false,
+    altKey: modifiers.altKey ?? false,
+    metaKey: modifiers.metaKey ?? false,
     defaultPrevented: false,
     propagationStopped: false,
     preventDefault() {
@@ -683,10 +154,99 @@ function dispatchClick(element: ElementNode): void {
 
   for (const entry of element.eventListeners) {
     if (entry.type === 'click') {
-      entry.listener(syntheticEvent as unknown as Event)
+      entry.listener(syntheticEvent as unknown as RawEvent)
       if (syntheticEvent.propagationStopped) {
         break
       }
+    }
+  }
+}
+
+function pointerEvent(
+  name: string,
+  pointer: Partial<PointerData>,
+): RawEvent & { propagationStopped: boolean } {
+  const event = {
+    type: name,
+    target: null,
+    eventPhase: 2,
+    pointerId: pointer.pointerId ?? 1,
+    pointerType: pointer.pointerType ?? 'mouse',
+    button: pointer.button ?? 0,
+    clientX: pointer.clientX ?? 0,
+    clientY: pointer.clientY ?? 0,
+    pressure: pointer.pressure ?? 0.5,
+    ...(pointer.coalesced !== undefined
+      ? { getCoalescedEvents: () => pointer.coalesced! }
+      : {}),
+    defaultPrevented: false,
+    propagationStopped: false,
+    preventDefault() {
+      event.defaultPrevented = true
+    },
+    stopImmediatePropagation() {
+      event.propagationStopped = true
+    },
+  }
+  return event as unknown as RawEvent & { propagationStopped: boolean }
+}
+
+function keyEvent(
+  key: string,
+  options: KeyOptions,
+): RawEvent & { propagationStopped: boolean } {
+  const into = options.into ?? 'other'
+  const event = {
+    type: 'keydown',
+    target:
+      into === 'field'
+        ? { tagName: 'INPUT', type: 'text' }
+        : into === 'control'
+          ? { tagName: 'BUTTON' }
+          : null,
+    eventPhase: 2,
+    key,
+    code: key,
+    shiftKey: options.shiftKey ?? false,
+    ctrlKey: options.ctrlKey ?? false,
+    altKey: options.altKey ?? false,
+    metaKey: options.metaKey ?? false,
+    defaultPrevented: false,
+    propagationStopped: false,
+    preventDefault() {
+      event.defaultPrevented = true
+    },
+    stopImmediatePropagation() {
+      event.propagationStopped = true
+    },
+  }
+  return event as unknown as RawEvent & { propagationStopped: boolean }
+}
+
+function dispatchKey(
+  element: ElementNode,
+  key: string,
+  options: KeyOptions,
+): void {
+  const event = keyEvent(key, options)
+  for (const entry of element.eventListeners) {
+    if (entry.type === 'keydown') {
+      entry.listener(event)
+      if (event.propagationStopped) break
+    }
+  }
+}
+
+function dispatchPointer(
+  element: ElementNode,
+  name: string,
+  pointer: Partial<PointerData>,
+): void {
+  const event = pointerEvent(name, pointer)
+  for (const entry of element.eventListeners) {
+    if (entry.type === name) {
+      entry.listener(event)
+      if (event.propagationStopped) break
     }
   }
 }
@@ -708,7 +268,7 @@ function dispatchSubmit(element: ElementNode): void {
 
   for (const entry of element.eventListeners) {
     if (entry.type === 'submit') {
-      entry.listener(syntheticEvent as unknown as Event)
+      entry.listener(syntheticEvent as unknown as RawEvent)
       if (syntheticEvent.propagationStopped) {
         break
       }
@@ -738,7 +298,7 @@ function dispatchCustomEvent(
 
   for (const entry of element.eventListeners) {
     if (entry.type === eventName) {
-      entry.listener(syntheticEvent as unknown as Event)
+      entry.listener(syntheticEvent as unknown as RawEvent)
       if (syntheticEvent.propagationStopped) {
         break
       }
@@ -768,7 +328,7 @@ function dispatchTextInput(element: ElementNode, value: string): void {
 
   for (const entry of element.eventListeners) {
     if (entry.type === 'input') {
-      entry.listener(syntheticEvent as unknown as Event)
+      entry.listener(syntheticEvent as unknown as RawEvent)
       if (syntheticEvent.propagationStopped) {
         break
       }
@@ -871,12 +431,18 @@ class TestableComponentImpl<
     ...interactions: Interaction[]
   ): TestableComponent<State, Params, Event, Custom> {
     const win = makeWindow()
-    const { interpreter, getData, advanceTime, fireBroadcast } =
-      makeTestingInterpreter(
-        this.data,
-        win as unknown as RealWindow,
-        this.config,
-      )
+    const {
+      interpreter,
+      getData,
+      advanceTime,
+      fireBroadcast,
+      changeMediaQuery,
+      resizeElement,
+    } = makeTestingInterpreter(
+      this.data,
+      win as unknown as RealWindow,
+      this.config,
+    )
 
     const currentState = this.state
     const wrappedComponent: Component<State, Params, Event> = {
@@ -893,8 +459,7 @@ class TestableComponentImpl<
       win as unknown as RealWindow,
       interpreter,
       noopStyleRegistry(),
-      undefined,
-      this._mountedPaths,
+      { alreadyMountedPaths: this._mountedPaths },
     )
 
     for (const interaction of interactions) {
@@ -905,6 +470,12 @@ class TestableComponentImpl<
             break
           case 'ReceiveBroadcast':
             fireBroadcast(interaction.channel, interaction.message)
+            break
+          case 'ChangeMediaQuery':
+            changeMediaQuery(interaction.query, interaction.matches)
+            break
+          case 'ResizeElement':
+            resizeElement(interaction.selector, interaction.size)
             break
           case 'FireCustomEvent': {
             const qs = interaction.selector
@@ -917,6 +488,34 @@ class TestableComponentImpl<
                 interaction.detail,
               ),
             )
+            break
+          }
+          case 'PressKey': {
+            if (interaction.target === 'document') {
+              win.document.dispatchEvent(
+                keyEvent(interaction.key, interaction.options),
+              )
+              break
+            }
+            win.document.body
+              .querySelectorAll(interaction.target.selector)
+              .forEach(el =>
+                dispatchKey(el, interaction.key, interaction.options),
+              )
+            break
+          }
+          case 'FirePointer': {
+            if (interaction.target === 'document') {
+              win.document.dispatchEvent(
+                pointerEvent(interaction.name, interaction.pointer),
+              )
+              break
+            }
+            win.document.body
+              .querySelectorAll(interaction.target.selector)
+              .forEach(el =>
+                dispatchPointer(el, interaction.name, interaction.pointer),
+              )
             break
           }
           case 'Submit': {
@@ -968,7 +567,7 @@ class TestableComponentImpl<
                 exhaustivenessCheck(qs)
             }
 
-            results.forEach(el => dispatchClick(el))
+            results.forEach(el => dispatchClick(el, interaction.modifiers))
             break
           }
           default:
@@ -1064,91 +663,13 @@ export function testableComponent<State, Params, Event, Custom = {}>(
   )
 }
 
-interface SelectorPart {
-  tag?: string
-  classes: string[]
-  attrs: { [key: string]: string }
+/** Wraps a component for testing, filling in the default config. */
+export function testComponent<State, Params, Event, Custom = object>(
+  component: Component<State, Params, Event>,
+  config?: TestConfig,
+  data?: TestData<Custom>,
+): TestableComponent<State, Params, Event, Custom> {
+  return testableComponent(component, config ?? defaultTestConfig(), data)
 }
 
-function parseSelector(selector: string): SelectorPart[] {
-  const parts = selector.trim().split(/\s+/)
-  return parts.map(parsePart)
-}
-
-function parsePart(part: string): SelectorPart {
-  const attrs: { [key: string]: string } = {}
-  const classes: string[] = []
-  let tag: string | undefined = undefined
-
-  // Handle #id
-  if (part.startsWith('#')) {
-    attrs['id'] = part.substring(1)
-    return { tag, classes, attrs }
-  }
-
-  // Handle .class
-  if (part.startsWith('.')) {
-    classes.push(part.substring(1))
-    return { tag, classes, attrs }
-  }
-
-  // Handle tag.class[attr=value]
-  const attrRegex = /\[([^\]=]+)=([^\]]+)\]/g
-  let match
-  while ((match = attrRegex.exec(part)) !== null) {
-    attrs[match[1]] = match[2]
-  }
-  const withoutAttrs = part.replace(attrRegex, '').trim()
-  const dotParts = withoutAttrs.split('.')
-  tag = dotParts[0] || undefined
-  classes.push(...dotParts.slice(1))
-  return { tag, classes, attrs }
-}
-
-function matchesPart(element: ElementNode, part: SelectorPart): boolean {
-  if (part.tag && element.tagName.toLowerCase() !== part.tag.toLowerCase()) {
-    return false
-  }
-  for (const cls of part.classes) {
-    const elementClasses = (element.attributes['class'] || '').split(/\s+/)
-    if (!elementClasses.includes(cls)) {
-      return false
-    }
-  }
-  for (const [attr, value] of Object.entries(part.attrs)) {
-    if (element.attributes[attr] !== value) {
-      return false
-    }
-  }
-  return true
-}
-
-function matchesSelectorSequence(
-  element: ElementNode,
-  parts: SelectorPart[],
-): boolean {
-  if (parts.length === 0) return true
-
-  // The rightmost part must match the element itself, not just any ancestor
-  if (!matchesPart(element, parts[parts.length - 1])) {
-    return false
-  }
-
-  if (parts.length === 1) return true
-
-  // Each remaining part (right to left) must be matched by some ancestor
-  let ancestor: ElementNode | null = element.parentNode
-  for (let i = parts.length - 2; i >= 0; i--) {
-    let found = false
-    while (ancestor) {
-      if (matchesPart(ancestor, parts[i])) {
-        found = true
-        ancestor = ancestor.parentNode
-        break
-      }
-      ancestor = ancestor.parentNode
-    }
-    if (!found) return false
-  }
-  return true
-}
+export type { ViewTransitionMode }

@@ -15,11 +15,12 @@ type ToggleState = { visible: boolean }
 const toggleDom = makeDom<ToggleState, never>()
 
 const toggleView = (state: ToggleState) =>
-  toggleDom.div()(
-    toggleDom
-      .button()('Toggle')
-      .onClick(updateState<ToggleState, never>(s => ({ visible: !s.visible }))),
-    ...(state.visible ? [toggleDom.p()('Content')] : []),
+  toggleDom.div(
+    toggleDom.button('Toggle').on(
+      'click',
+      updateState<ToggleState, never>(s => ({ visible: !s.visible })),
+    ),
+    ...(state.visible ? [toggleDom.p('Content')] : []),
   )
 
 describe('testApplication — initial render', () => {
@@ -100,8 +101,9 @@ const logDom = makeDom<LogState, never>()
 
 const logView = (state: LogState) =>
   logDom
-    .button()(`Count: ${state.count}`)
-    .onClick(
+    .button(`Count: ${state.count}`)
+    .on(
+      'click',
       log<LogState, never>('click').and(
         updateState<LogState, never>(s => ({ count: s.count + 1 })),
       ),
@@ -134,14 +136,18 @@ describe('onEvent / fireCustomEvent', () => {
   const dom = makeDom<PickerState, never>()
 
   const pickerView = (state: PickerState) =>
-    dom.div()(
+    dom.div(
       dom
         .div(['class', 'picker'])()
-        .onEvent('sl-change', detail => {
-          const { value } = detail as { value: string }
-          return updateState<PickerState, never>(() => ({ selected: value }))
-        }),
-      dom.p()(state.selected),
+        .onCustom(
+          'sl-change',
+          e => e.detail,
+          detail => {
+            const { value } = detail as { value: string }
+            return updateState<PickerState, never>(() => ({ selected: value }))
+          },
+        ),
+      dom.p(state.selected),
     )
 
   it('fires the handler when the named event is dispatched', () => {
@@ -184,9 +190,14 @@ describe('onEvent / fireCustomEvent', () => {
     type NullState = { fired: boolean }
     const nullDom = makeDom<NullState, never>()
     const nullView = (_state: NullState) =>
-      nullDom.div(['class', 'target'])().onEvent('ping', (_detail: unknown) =>
-        updateState<NullState, never>(() => ({ fired: true })),
-      )
+      nullDom
+        .div(['class', 'target'])()
+        .onCustom(
+          'ping',
+          e => e.detail,
+          (_detail: unknown) =>
+            updateState<NullState, never>(() => ({ fired: true })),
+        )
     const tc = testApplication(nullView, { fired: false })
     const after = tc.run(fireCustomEvent(one('.target'), 'ping'))
     expect(after.data).toBeDefined()
@@ -196,14 +207,20 @@ describe('onEvent / fireCustomEvent', () => {
     type TwoState = { a: boolean; b: boolean }
     const twoDom = makeDom<TwoState, never>()
     const twoView = (state: TwoState) =>
-      twoDom.div()(
+      twoDom.div(
         twoDom
           .div(['class', 'src'])()
-          .onEvent('event-a', (_: unknown) =>
-            updateState<TwoState, never>(s => ({ ...s, a: true })),
+          .onCustom(
+            'event-a',
+            e => e.detail,
+            (_: unknown) =>
+              updateState<TwoState, never>(s => ({ ...s, a: true })),
           )
-          .onEvent('event-b', (_: unknown) =>
-            updateState<TwoState, never>(s => ({ ...s, b: true })),
+          .onCustom(
+            'event-b',
+            e => e.detail,
+            (_: unknown) =>
+              updateState<TwoState, never>(s => ({ ...s, b: true })),
           ),
         ...(state.a ? [twoDom.span(['class', 'a'])()] : []),
         ...(state.b ? [twoDom.span(['class', 'b'])()] : []),
@@ -219,16 +236,26 @@ describe('onEvent / fireCustomEvent', () => {
     type TwoHandlerState = { count: number }
     const twoHandlerDom = makeDom<TwoHandlerState, never>()
     const twoHandlerView = (state: TwoHandlerState) =>
-      twoHandlerDom.div()(
+      twoHandlerDom.div(
         twoHandlerDom
           .div(['class', 'src'])()
-          .onEvent('tick', (_: unknown) =>
-            updateState<TwoHandlerState, never>(s => ({ count: s.count + 1 })),
+          .onCustom(
+            'tick',
+            e => e.detail,
+            (_: unknown) =>
+              updateState<TwoHandlerState, never>(s => ({
+                count: s.count + 1,
+              })),
           )
-          .onEvent('tick', (_: unknown) =>
-            updateState<TwoHandlerState, never>(s => ({ count: s.count + 1 })),
+          .onCustom(
+            'tick',
+            e => e.detail,
+            (_: unknown) =>
+              updateState<TwoHandlerState, never>(s => ({
+                count: s.count + 1,
+              })),
           ),
-        twoHandlerDom.p()(`${state.count}`),
+        twoHandlerDom.p(`${state.count}`),
       )
 
     const tc = testApplication(twoHandlerView, { count: 0 })
@@ -244,21 +271,24 @@ describe('onSubmit / submit interaction', () => {
 
   it('onSubmit fires and updates state', () => {
     const view = (_state: FormState) =>
-      dom
-        .form()()
-        .onSubmit(updateState<FormState, never>(() => ({ submitted: true, value: '' })))
+      dom.form().on(
+        'submit',
+        updateState<FormState, never>(() => ({ submitted: true, value: '' })),
+      )
     const tc = testApplication(view, { submitted: false, value: '' })
     const after = tc.run(submit(one('form')))
     expect(after.find('p')).toHaveLength(0)
     const after2 = testApplication(
       (state: FormState) =>
-        dom.div()(
-          dom
-            .form()()
-            .onSubmit(
-              updateState<FormState, never>(() => ({ submitted: true, value: '' })),
-            ),
-          ...(state.submitted ? [dom.p()('done')] : []),
+        dom.div(
+          dom.form().on(
+            'submit',
+            updateState<FormState, never>(() => ({
+              submitted: true,
+              value: '',
+            })),
+          ),
+          ...(state.submitted ? [dom.p('done')] : []),
         ),
       { submitted: false, value: '' },
     ).run(submit(one('form')))
@@ -266,7 +296,7 @@ describe('onSubmit / submit interaction', () => {
   })
 
   it('submit without onSubmit handler does nothing', () => {
-    const view = (_state: FormState) => dom.form()()
+    const view = (_state: FormState) => dom.form()
     const tc = testApplication(view, { submitted: false, value: '' })
     const after = tc.run(submit(one('form')))
     expect(after.find('p')).toHaveLength(0)
@@ -278,21 +308,19 @@ describe('testApplication — getState effect', () => {
   const countDom = makeDom<CountState, never>()
 
   const countView = (state: CountState) =>
-    countDom
-      .button()(`n=${state.n}`)
-      .onClick(
-        getState<CountState, never>().flatMap(s =>
-          updateState<CountState, never>(_ => ({ n: s.n + 10 })),
-        ),
-      )
+    countDom.button(`n=${state.n}`).on(
+      'click',
+      getState<CountState, never>().flatMap(s =>
+        updateState<CountState, never>(_ => ({ n: s.n + 10 })),
+      ),
+    )
 
   it('getState reads current state to drive update', () => {
     const tc = testApplication(countView, { n: 5 })
     const after = tc.run(click(one('button')))
     const btn = after.findOne('button')
     const text = btn.childNodes.find(c => typeof c === 'string') as
-      | string
-      | undefined
+      string | undefined
     expect(text).toBe('n=15')
   })
 })

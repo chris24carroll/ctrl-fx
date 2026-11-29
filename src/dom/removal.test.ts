@@ -22,9 +22,9 @@ const hide = fx.updateState(x => ({ ...x, show: false }))
 describe('removing a subtree', () => {
   it('plain element', () => {
     const app = (s: S) =>
-      dom.div_(
-        dom.button_('t').onClick(hide),
-        ...(s.show ? [dom.span_('gone?')] : []),
+      dom.div(
+        dom.button('t').on('click', hide),
+        ...(s.show ? [dom.span('gone?')] : []),
       )
     expect(
       testApplication(app, { show: true })
@@ -34,10 +34,10 @@ describe('removing a subtree', () => {
   })
 
   it('view() subtree', () => {
-    const v = view<S, unknown, never>('v', () => dom._(dom.span_('gone?')))
+    const v = view<S, unknown, never>('v', () => dom._(dom.span('gone?')))
     const app = (s: S) =>
-      dom.div_(
-        dom.button_('t').onClick(hide),
+      dom.div(
+        dom.button('t').on('click', hide),
         ...(s.show ? [v(undefined)] : []),
       )
     expect(
@@ -51,12 +51,12 @@ describe('removing a subtree', () => {
     type CS = { n: number }
     type CE = { k: 'x' }
     const cDom = makeDom<CS, CE>()
-    const child = component<CS, CE>(s => cDom._(cDom.span_(`n:${s.n}`)), {
+    const child = component<CS, CE>(s => cDom._(cDom.span(`n:${s.n}`)), {
       n: 1,
     })
     const app = (s: S) =>
-      dom.div_(
-        dom.button_('t').onClick(hide),
+      dom.div(
+        dom.button('t').on('click', hide),
         ...(s.show ? [dom.componentElem(child, nodeId('c'))] : []),
       )
     expect(
@@ -67,11 +67,11 @@ describe('removing a subtree', () => {
   })
 
   it('view nested inside an element that is itself removed', () => {
-    const v = view<S, unknown, never>('v', () => dom._(dom.span_('gone?')))
+    const v = view<S, unknown, never>('v', () => dom._(dom.span('gone?')))
     const app = (s: S) =>
-      dom.div_(
-        dom.button_('t').onClick(hide),
-        ...(s.show ? [dom.section_(v(undefined))] : []),
+      dom.div(
+        dom.button('t').on('click', hide),
+        ...(s.show ? [dom.section(v(undefined))] : []),
       )
     expect(
       testApplication(app, { show: true })
@@ -81,11 +81,11 @@ describe('removing a subtree', () => {
   })
 
   it('view swapped for different content in the same slot', () => {
-    const v = view<S, unknown, never>('v', () => dom._(dom.span_('gone?')))
+    const v = view<S, unknown, never>('v', () => dom._(dom.span('gone?')))
     const app = (s: S) =>
-      dom.div_(
-        dom.button_('t').onClick(hide),
-        s.show ? v(undefined) : dom.p_('replacement'),
+      dom.div(
+        dom.button('t').on('click', hide),
+        s.show ? v(undefined) : dom.p('replacement'),
       )
     const after = testApplication(app, { show: true }).run(click(one('button')))
     expect(after.find('p')).toHaveLength(1)

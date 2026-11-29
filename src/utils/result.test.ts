@@ -18,7 +18,9 @@ describe('success', () => {
   })
 
   it('andThen chains to failure', () => {
-    const r = success<number, string>(3).andThen(_ => failure<number, string>('oops'))
+    const r = success<number, string>(3).andThen(_ =>
+      failure<number, string>('oops'),
+    )
     expect(r).toMatchObject({ _tag: 'failure', error: 'oops' })
   })
 

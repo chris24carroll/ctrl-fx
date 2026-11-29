@@ -8,9 +8,13 @@ type State = { text: string; savedText: string | null }
 
 // --- DOM and effects ---
 
-const { div_, p_, button_, textarea_, label_ } = makeDom<State, never>()
-const { updateState, getLocalStorageItem, setLocalStorageItem, removeLocalStorageItem } =
-  makeEffects<State, never>()
+const { div, p, button, textarea, label } = makeDom<State, never>()
+const {
+  updateState,
+  getLocalStorageItem,
+  setLocalStorageItem,
+  removeLocalStorageItem,
+} = makeEffects<State, never>()
 
 // --- Effects ---
 
@@ -26,17 +30,17 @@ const clear = removeLocalStorageItem('note').and(
 // --- View ---
 
 const view = (state: State) =>
-  div_(
-    label_('Note'),
-    textarea_()
+  div(
+    label('Note'),
+    textarea()
       .prop('value', state.text)
-      .onTextInput(e => updateState(s => ({ ...s, text: e.value }))),
-    div_(
-      button_('Save').onClick(save(state.text)),
-      button_('Clear').onClick(clear),
+      .on('input', e => updateState(s => ({ ...s, text: e.value }))),
+    div(
+      button('Save').on('click', save(state.text)),
+      button('Clear').on('click', clear),
     ),
-    label_('Saved value'),
-    p_(state.savedText ?? '—'),
+    label('Saved value'),
+    p(state.savedText ?? '—'),
   )
 
 // --- Mount ---

@@ -1,15 +1,20 @@
-import { dbVersion, type DbName, type DbVersion, type ObjectStore } from '../db'
-import type { DbEffect, DbOperation } from '../db/effects'
+import {
+  dbVersion,
+  type DbName,
+  type DbVersion,
+  type ObjectStore,
+} from '../effects/db'
+import type { DbEffect, DbOperation, IndexQuery } from '../effects/db/effect'
 import {
   constraintError,
   notFoundError,
   unexpectedError,
   type DbError,
-} from '../db/errors'
-import type { IndexKeyPath, KeyPath } from '../db/keypath'
-import type { DbSetupEffect, DbSetupOperation } from '../db/setup'
-import { run as runDbEffect } from '../db/effects'
-import { run as runDbSetupEffect } from '../db/setup'
+} from '../effects/db/errors'
+import type { IndexKeyPath, KeyPath } from '../effects/db/keypath'
+import type { DbSetupEffect, DbSetupOperation } from '../effects/db/setup'
+import { run as runDbEffect } from '../effects/db/effect'
+import { run as runDbSetupEffect } from '../effects/db/setup'
 import { failure, success, type Result } from '../utils/result'
 
 export class DbManager {
@@ -120,7 +125,25 @@ export class DbManager {
       callback(success(undefined))
     }
 
-    runDbEffect(effect, dbInterpreter(tx), _result => {})
+    // An operation can throw as it is issued (a store or index that is not
+    // there throws a NotFoundError at once). That would otherwise escape as an
+    // uncaught exception, or -- from inside a request callback -- abort the
+    // transaction with nothing said about why. Catch it, keep the reason, and
+    // abort, so the caller gets the failure the abort handler reports.
+    const interpret = dbInterpreter(tx)
+    const guarded: typeof interpret = (op, onComplete) => {
+      try {
+        interpret(op, onComplete)
+      } catch (err) {
+        if (txError === null && err instanceof DOMException) txError = err
+        try {
+          tx.abort()
+        } catch {
+          // already finished
+        }
+      }
+    }
+    runDbEffect(effect, guarded, _result => {})
   }
 }
 
@@ -141,6 +164,10 @@ function setupInterpreter(
         const store = tx.objectStore(op.objectStore)
         store.createIndex(op.index, indexKeyPathValue(op.keyPath), {
           unique: op.unique,
+          // Only a single-property index can be multi-entry; IndexedDB
+          // rejects the combination with a compound key.
+          multiEntry:
+            op.keyPath._type === 'SingleIndex' && op.keyPath.multiEntry,
         })
         onComplete(undefined)
         return
@@ -202,6 +229,32 @@ function dbInterpreter(
         req.onsuccess = () => onComplete(req.result)
         return
       }
+      case 'GetAllFromIndex': {
+        const { query } = op
+        if (query.limit !== undefined && query.limit <= 0) {
+          onComplete([])
+          return
+        }
+        // A cursor, not getAll(): getAll cannot go in descending order.
+        const req = tx
+          .objectStore(op.objectStore)
+          .index(op.index)
+          .openCursor(
+            idbKeyRange(query),
+            query.direction === 'descending' ? 'prev' : 'next',
+          )
+        const found: unknown[] = []
+        req.onsuccess = () => {
+          const cursor = req.result
+          if (cursor === null) return onComplete(found)
+          found.push(cursor.value)
+          if (query.limit !== undefined && found.length >= query.limit) {
+            return onComplete(found)
+          }
+          cursor.continue()
+        }
+        return
+      }
       case 'Delete': {
         const req = tx.objectStore(op.objectStore).delete(op.key)
         req.onsuccess = () => onComplete(undefined)
@@ -214,6 +267,17 @@ function dbInterpreter(
       }
     }
   }
+}
+
+function idbKeyRange(query: IndexQuery): IDBKeyRange | undefined {
+  if (query.equals !== undefined) return IDBKeyRange.only(query.equals)
+  const { lower, upper, lowerOpen, upperOpen } = query.range ?? {}
+  if (lower !== undefined && upper !== undefined) {
+    return IDBKeyRange.bound(lower, upper, lowerOpen, upperOpen)
+  }
+  if (lower !== undefined) return IDBKeyRange.lowerBound(lower, lowerOpen)
+  if (upper !== undefined) return IDBKeyRange.upperBound(upper, upperOpen)
+  return undefined
 }
 
 function objectStoreKeyOptions(keyPath: KeyPath): IDBObjectStoreParameters {

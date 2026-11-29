@@ -1,22 +1,30 @@
 import { toComponent } from '.'
-import { type NonEmptyArray } from './utils'
+import { type NonEmptyArray } from './utils/types'
 import { type Attr } from './dom/attrs'
-import type { Node } from './dom'
+import type { Node } from './dom/node'
 import type { Component } from './dom/components'
 import { type NodeGroup } from './dom/views'
-import { type Effect, type ScrollOptions } from './effects'
-import { testComponent as internalTestcomponent } from './internal'
+import {
+  type Effect,
+  type ScrollOptions,
+  type ScrollPosition,
+  type ScrollRestoration,
+} from './effects'
+import { testComponent as internalTestcomponent } from './internal/testing'
 import {
   ResponseBody,
   type HttpError,
   type HttpRequest,
   type HttpResponse,
   type RequestError,
-} from './net'
+} from './effects/http'
 import { failure, success, type Result } from './utils/result'
-import { TestDatabaseData } from './db/testdb'
-import type { DbStoreSnapshot } from './db/testdb'
-import type { InternalLocation } from './net/location'
+import { TestDatabaseData } from './effects/db/testdb'
+import type { DbStoreSnapshot } from './effects/db/testdb'
+import type { InternalLocation } from './utils/url/location'
+import type { KeyTarget, PointerData } from './dom/events'
+import type { ElementRect, ElementSize } from './effects/elementsize'
+import type { Dimensions } from './dom/events'
 
 export { TestDatabaseData, ResponseBody, success, failure }
 export type { DbStoreSnapshot }
@@ -118,6 +126,8 @@ export type PromptInteraction = {
 // eslint-disable-next-line @typescript-eslint/no-empty-object-type
 export type TestData<Custom = {}> = {
   readonly window: {
+    /** What `getViewportSize` reads. 1024 by 768 unless a test says otherwise. */
+    readonly viewport: Dimensions
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     readonly alerts: readonly any[]
     readonly confirms: readonly ConfirmInteraction[]
@@ -127,6 +137,8 @@ export type TestData<Custom = {}> = {
   }
   readonly navigator: {
     readonly appBadgeOperations: readonly AppBadgeOperation[]
+    /** What `isOnline` reads. Online unless a test says otherwise. */
+    readonly online: boolean
   }
   readonly clipboard: {
     readonly content: string
@@ -157,6 +169,8 @@ export type TestData<Custom = {}> = {
   }
   readonly navigation: {
     readonly locationHistory: readonly InternalLocation[]
+    /** The current value of `history.scrollRestoration`. */
+    readonly scrollRestoration: ScrollRestoration
   }
   readonly scroll: {
     readonly windowScrolls: readonly ScrollOptions[]
@@ -164,7 +178,43 @@ export type TestData<Custom = {}> = {
       selector: string
       options: ScrollOptions
     }[]
+    /** The selectors `scrollIntoView` was asked to bring into view, in order. */
+    readonly intoView: readonly string[]
+    /**
+     * Where the window is scrolled to. Seed it to set what
+     * `getWindowScrollPosition` reads; a `scrollWindow` moves it.
+     */
+    readonly position: ScrollPosition
   }
+  readonly focus: {
+    /** The selectors `focusElement` moved focus to, in order. */
+    readonly focused: readonly string[]
+    /** The keys `rememberFocus` noted focus under, in order. */
+    readonly remembered: readonly string[]
+    /** The keys `restoreFocus` gave focus back for: only those that had been noted. */
+    readonly restored: readonly string[]
+    /** The keys noted and not yet restored: what `restoreFocus` would give back. */
+    readonly saved: readonly string[]
+  }
+  readonly mediaQueries: {
+    /**
+     * The queries that currently match. One that is not listed does not
+     * match, so a test seeds only what it cares about.
+     */
+    readonly matching: readonly string[]
+  }
+  /**
+   * What `measureElement` reads, by selector. The fake DOM has no layout, so
+   * a test says how big an element is. A selector that matches an element but
+   * is not listed reads as all zeros; one that matches nothing reads as
+   * absent, whatever is listed.
+   */
+  readonly elementSizes: Readonly<Record<string, ElementSize>>
+  /**
+   * What `measureElements` reads, by selector: the boxes a test says the
+   * matching elements have. Not listed reads as none, whatever the tree holds.
+   */
+  readonly elementRects: Readonly<Record<string, readonly ElementRect[]>>
   readonly downloads: readonly DownloadRecord[]
   readonly broadcasts: {
     readonly sent: readonly BroadcastSentRecord[]
@@ -177,6 +227,7 @@ export type TestData<Custom = {}> = {
 export function newTestData<Custom = {}>(custom?: Custom): TestData<Custom> {
   return {
     window: {
+      viewport: { width: 1024, height: 768 },
       alerts: [],
       confirms: [],
       confirmResponses: [],
@@ -185,6 +236,7 @@ export function newTestData<Custom = {}>(custom?: Custom): TestData<Custom> {
     },
     navigator: {
       appBadgeOperations: [],
+      online: true,
     },
     clipboard: {
       content: '',
@@ -212,11 +264,20 @@ export function newTestData<Custom = {}>(custom?: Custom): TestData<Custom> {
     },
     navigation: {
       locationHistory: [],
+      scrollRestoration: 'auto',
     },
     scroll: {
       windowScrolls: [],
       elementScrolls: [],
+      intoView: [],
+      position: { top: 0, left: 0 },
     },
+    focus: { focused: [], remembered: [], restored: [], saved: [] },
+    mediaQueries: {
+      matching: [],
+    },
+    elementSizes: {},
+    elementRects: {},
     downloads: [],
     broadcasts: {
       sent: [],
@@ -232,16 +293,33 @@ export type TestInput<State, Params, Custom = {}> = {
   testData?: TestData<Custom>
 }
 
+/** The button and modifier keys of a simulated click; unset means a plain primary click. */
+export type ClickModifiers = {
+  readonly button?: number
+  readonly shiftKey?: boolean
+  readonly ctrlKey?: boolean
+  readonly altKey?: boolean
+  readonly metaKey?: boolean
+}
+
 export type Click = {
   type: 'Click'
   selector: QuerySelector
+  modifiers: ClickModifiers
 }
 
-/** Simulates a click on the element(s) matching `selector`. */
-export function click(selector: QuerySelector): Click {
+/**
+ * Simulates a click on the element(s) matching `selector`. `modifiers` says
+ * what was held, for a handler that takes the click's `ClickData`.
+ */
+export function click(
+  selector: QuerySelector,
+  modifiers: ClickModifiers = {},
+): Click {
   return {
     type: 'Click',
     selector,
+    modifiers,
   }
 }
 
@@ -256,6 +334,43 @@ export function advanceTime(milliseconds: number): AdvanceTime {
     _type: 'AdvanceTime',
     milliseconds,
   }
+}
+
+export type ChangeMediaQuery = {
+  _type: 'ChangeMediaQuery'
+  query: string
+  matches: boolean
+}
+
+/**
+ * Changes whether `query` matches and tells any active subscriber.
+ *
+ * What `matchesMediaQuery` reports moves too, so a read after this agrees
+ * with what the subscriber was just handed.
+ */
+export function changeMediaQuery(
+  query: string,
+  matches: boolean,
+): ChangeMediaQuery {
+  return { _type: 'ChangeMediaQuery', query, matches }
+}
+
+export type ResizeElement = {
+  _type: 'ResizeElement'
+  selector: string
+  size: Partial<ElementSize>
+}
+
+/**
+ * Changes the size of the element `selector` names and tells any active
+ * subscriber. The fields given replace those recorded; the rest stay as they
+ * were, starting from zero. What `measureElement` reads moves too.
+ */
+export function resizeElement(
+  selector: string,
+  size: Partial<ElementSize>,
+): ResizeElement {
+  return { _type: 'ResizeElement', selector, size }
 }
 
 export type ReceiveBroadcast = {
@@ -288,6 +403,60 @@ export function fireCustomEvent(
   return { _type: 'FireCustomEvent', selector, eventName, detail }
 }
 
+export type PointerEventName =
+  'pointerdown' | 'pointermove' | 'pointerup' | 'pointercancel'
+
+export type FirePointer = {
+  _type: 'FirePointer'
+  /** The elements the event is dispatched on, or `document` for a listener there (a drag's moves and its end). */
+  target: QuerySelector | 'document'
+  name: PointerEventName
+  pointer: Partial<PointerData>
+}
+
+/**
+ * Simulates a pointer event on the element(s) matching `selector`, or at the
+ * document, which is where a drag in progress listens. What the pointer does
+ * not say is the primary mouse button at (0, 0).
+ */
+export function firePointer(
+  target: QuerySelector | 'document',
+  name: PointerEventName,
+  pointer: Partial<PointerData> = {},
+): FirePointer {
+  return { _type: 'FirePointer', target, name, pointer }
+}
+
+export type KeyOptions = {
+  readonly shiftKey?: boolean
+  readonly ctrlKey?: boolean
+  readonly altKey?: boolean
+  readonly metaKey?: boolean
+  /** What the key is typed into: unset is the page itself. */
+  readonly into?: KeyTarget
+}
+
+export type PressKey = {
+  _type: 'PressKey'
+  /** The elements the key goes to, or `document` for a listener there (shortcuts). */
+  target: QuerySelector | 'document'
+  key: string
+  options: KeyOptions
+}
+
+/**
+ * Simulates a `keydown` on the element(s) matching `selector`, or at the
+ * document, where an app's shortcuts listen. `key` is the key as the platform
+ * names it ('j', 'J', 'Enter', 'Escape', '?').
+ */
+export function pressKey(
+  target: QuerySelector | 'document',
+  key: string,
+  options: KeyOptions = {},
+): PressKey {
+  return { _type: 'PressKey', target, key, options }
+}
+
 export type Submit = {
   _type: 'Submit'
   selector: QuerySelector
@@ -310,7 +479,10 @@ export function textInput(selector: QuerySelector, value: string): TextInput {
 }
 
 /** Creates an attribute object `{ name, value }` for use with `findOne(...).attrs.toContainEqual(attr(...))`. */
-export function attr(name: string, value: string): { name: string; value: string } {
+export function attr(
+  name: string,
+  value: string,
+): { name: string; value: string } {
   return { name, value }
 }
 
@@ -318,7 +490,11 @@ export type Interaction =
   | Click
   | AdvanceTime
   | ReceiveBroadcast
+  | ChangeMediaQuery
+  | ResizeElement
   | FireCustomEvent
+  | FirePointer
+  | PressKey
   | Submit
   | TextInput
 

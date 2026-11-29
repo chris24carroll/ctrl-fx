@@ -1,21 +1,27 @@
 import { makeDom } from 'ctrl-fx/dom'
-import { makeEffects } from 'ctrl-fx/effects'
-import { createRouter, type InternalLocation } from 'ctrl-fx/router'
+import { makeEffects, type InternalLocation } from 'ctrl-fx/effects'
+import { makeNavigation } from 'ctrl-fx/extras'
 
 // --- Routes ---
 
 type Route =
-  | { _tag: 'list' }
-  | { _tag: 'item'; id: string }
-  | { _tag: 'notFound' }
+  { _tag: 'list' } | { _tag: 'item'; id: string } | { _tag: 'notFound' }
 
-const { match, link } = createRouter<Route>(
-  {
-    '/': () => ({ _tag: 'list' }),
-    '/items/:id': p => ({ _tag: 'item', id: p.id }),
-  },
-  { basePath: '/12-view-transitions' },
-)
+// This example keeps the matched route in its state, not the location, and
+// listens for location changes itself: it has to, because which updates
+// animate is the point. `makeNavigation` is the routing that needs no location
+// in state. `basePath` is where the example is served from.
+const { matcher, anchor, getLocation, fromBrowser } = makeNavigation<
+  State,
+  never
+>({ basePath: '/12-view-transitions' })
+
+const match = matcher<Route>()({
+  '/': () => ({ _tag: 'list' }),
+  '/items/:id': ({ id }) => ({ _tag: 'item', id }),
+})
+
+const notFound: Route = { _tag: 'notFound' }
 
 const routeKey = (route: Route) => JSON.stringify(route)
 
@@ -45,14 +51,9 @@ export type State = {
 
 // --- App ---
 
-const { _, div, div_, p_, h2_, a, ul_, li_, nav_ } = makeDom<State, never>()
-const {
-  getState,
-  getLocation,
-  noop,
-  updateState,
-  updateStateWithViewTransition,
-} = makeEffects<State, never>()
+const { _, div, p, h2, ul, li, nav } = makeDom<State, never>()
+const { getState, noop, updateState, updateStateWithViewTransition } =
+  makeEffects<State, never>()
 
 /**
  * `uaAlreadyAnimated` is `hasUAVisualTransition` from the popstate event.
@@ -60,13 +61,19 @@ const {
  * a view transition on top of that and the navigation animates twice. Keyboard
  * and button traversals don't set it, so those still get our slide. It is
  * false in browsers that never report it, which is the safe direction.
+ *
+ * `fromBrowser` makes the location relative to the base path, as `match`
+ * expects. A location outside it matches nothing.
  */
-const setRoute = (location: InternalLocation, uaAlreadyAnimated = false) =>
+const setRoute = (
+  browserLocation: InternalLocation,
+  uaAlreadyAnimated = false,
+) =>
   getState().flatMap(state => {
-    const next = match(location) ?? { _tag: 'notFound' as const }
+    const next = match(fromBrowser(browserLocation)) ?? notFound
 
-    // A popstate runs this twice: ctrl-fx calls the onPopState listener, then
-    // re-dispatches 'locationchange', which calls it again. Without this guard
+    // A popstate runs this twice: ctrl-fx calls the `popstate` listener, then
+    // re-dispatches 'locationchange', which calls the other. Without this guard
     // the second pass starts a second transition that aborts the first.
     if (routeKey(state.route) === routeKey(next)) return noop()
 
@@ -85,55 +92,47 @@ const setRoute = (location: InternalLocation, uaAlreadyAnimated = false) =>
 
 const items = ['ash', 'birch', 'cedar']
 
+// `anchor_` writes an `href` that includes the base path and navigates without
+// reloading the page, so these links need no handler of their own.
 function pageBody(state: State) {
   switch (state.route._tag) {
     case 'list':
-      return div_(
-        h2_('Trees'),
-        p_('Pick one, then use your browser Back and Forward.'),
-        ul_(
-          ...items.map(id =>
-            li_(
-              a(['href', `/12-view-transitions/items/${id}`])(id).onClick(
-                link(`/items/${id}`),
-              ),
-            ),
-          ),
-        ),
+      return div(
+        h2('Trees'),
+        p('Pick one, then use your browser Back and Forward.'),
+        ul(...items.map(id => li(anchor(`/items/${id}`, id)))),
       )
     case 'item':
-      return div_(
-        h2_(state.route.id),
-        p_(`Everything worth knowing about the ${state.route.id} tree.`),
-        a(['href', '/12-view-transitions/'])('← back to the list').onClick(
-          link('/'),
-        ),
+      return div(
+        h2(state.route.id),
+        p(`Everything worth knowing about the ${state.route.id} tree.`),
+        anchor('/', '← back to the list'),
       )
     case 'notFound':
-      return div_(h2_('404'), p_('No such tree.'))
+      return div(h2('404'), p('No such tree.'))
   }
 }
 
 export const view = (state: State) =>
   _(
     // Outside .page, so it stays put while the pages slide beneath it.
-    nav_(p_('A persistent bar. It does not move.')),
+    nav(p('A persistent bar. It does not move.')),
     // data-nav is the whole signal the stylesheet needs.
     div(
       ['class', 'page'],
       ['data-nav', state.navDirection ?? 'none'],
     )(pageBody(state)),
   )
-    .onLocationChange(location => setRoute(location))
-    .onPopState((location, { hasUAVisualTransition }) =>
+    // `popstate` hands the listener a `PopStateInfo`: the location, whether the
+    // browser already animated this traversal, and the saved scroll position.
+    .on('locationchange', location => setRoute(location))
+    .on('popstate', ({ location, hasUAVisualTransition }) =>
       setRoute(location, hasUAVisualTransition),
     )
 
 // --- Mount ---
 
-export const initialState = getLocation().map(
-  (location): State => ({
-    route: match(location) ?? { _tag: 'notFound' },
-    navDirection: null,
-  }),
-)
+export const initialState = getLocation().map((location): State => ({
+  route: match(location) ?? notFound,
+  navDirection: null,
+}))

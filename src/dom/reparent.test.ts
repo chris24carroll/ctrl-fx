@@ -7,8 +7,8 @@ import { click, one, testApplication } from '../testing'
 type S = { wrapped: boolean }
 const dom = makeDom<S, never>()
 const fx = makeEffects<S, never>()
-const { _, div_, span_, section_, button_ } = dom
-const mk = (id: string) => fixedView<S, never>(id)(_(span_(id)))
+const { _, div, span, section, button } = dom
+const mk = (id: string) => fixedView<S, never>(id)(_(span(id)))
 
 /**
  * A view or component keeps its identity when it moves, so re-parenting one --
@@ -24,11 +24,12 @@ const mk = (id: string) => fixedView<S, never>(id)(_(span_(id)))
 describe('re-parenting a view', () => {
   it('moves a view into a newly created wrapper', () => {
     const app = (s: S) =>
-      div_(
-        button_('wrap').onClick(
+      div(
+        button('wrap').on(
+          'click',
           fx.updateState(x => ({ ...x, wrapped: !x.wrapped })),
         ),
-        ...(s.wrapped ? [section_(mk('A'))] : [mk('A')]),
+        ...(s.wrapped ? [section(mk('A'))] : [mk('A')]),
       )
     const after = testApplication(app, { wrapped: false }).run(
       click(one('button')),
@@ -39,12 +40,13 @@ describe('re-parenting a view', () => {
 
   it('moves several views into a newly created wrapper', () => {
     const app = (s: S) =>
-      div_(
-        button_('wrap').onClick(
+      div(
+        button('wrap').on(
+          'click',
           fx.updateState(x => ({ ...x, wrapped: !x.wrapped })),
         ),
         ...(s.wrapped
-          ? [section_(mk('A'), mk('B'), mk('C'))]
+          ? [section(mk('A'), mk('B'), mk('C'))]
           : [mk('A'), mk('B'), mk('C')]),
       )
     const after = testApplication(app, { wrapped: false }).run(

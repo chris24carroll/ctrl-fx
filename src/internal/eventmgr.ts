@@ -1,585 +1,286 @@
+/**
+ * Registering DOM listeners, and running the effects they produce.
+ *
+ * The manager knows nothing about any individual event. It reads the decoder
+ * tables in `dom/events.ts`: for an element event, `decoders[type]` turns the
+ * raw event into what the handler expects; for a container event,
+ * `containerDecoders[type]` says whether to attach to the window or the
+ * document and is handed that target so it can read the payload off it.
+ *
+ * Listeners are attached once per element per event type, not once per
+ * listener: a single real listener fans out to every handler registered for
+ * that type. The reference counting below is what keeps that honest -- a real
+ * listener goes on when the first handler for a type appears and comes off
+ * when the last one leaves.
+ */
 import {
-  containerEventTypes,
-  eventTypes,
-  type ChangeData,
-  type ContainerEventType,
-  type CustomEventListener,
-  type ScrollData,
+  containerDecoders,
+  containerEventNames,
+  decoders,
+  eventNames,
+  type ContainerEventName,
   type ContainerListener,
-  type EventListener,
-  type EventListenerResult,
+  type EventName,
   type EventOptions,
-  type EventType,
-  type MouseMoveData,
-  type TextState,
-  type TouchData,
-  type WheelData,
+  type EventResult,
+  type Listener,
+  type RawCustomEvent,
+  type RawEvent,
 } from '../dom/events'
 import type { Effect } from '../effects'
-import { internalLocationFromLocation } from '../net/location'
-import { exhaustivenessCheck } from '../utils'
-import { currentLocation } from './locutils'
-import type {
-  RealEvent,
-  RealKeyboardEvent,
-  RealMouseMoveEvent,
-  RealTouchEvent,
-  RealWheelEvent,
-  RealWindow,
-} from './realdom'
+import { exhaustivenessCheck } from '../utils/assert'
+import type { RealWindow } from './realdom'
+import { navigatedEvent } from './navigated'
 import type { ComponentNode, InternalElementNode, ViewNode } from './vdom'
 
-// The framework's internal name for text input events is 'textinput', but the
-// DOM fires 'input'. Map before registering listeners and before comparing.
-function toNativeEventType(type: string): string {
-  return type === 'textinput' ? 'input' : type
-}
+type ListenerTotals = { regular: number; capture: number }
 
-function makeEventTypeKeyedRecord<EventTypes extends readonly string[], Value>(
-  eventTypes: EventTypes,
-  defaultValue: () => Value,
-): Record<(typeof eventTypes)[number], Value> {
-  const record = {} as Record<EventTypes[number], Value>
+type ListenerCounts<Name extends string> = Record<Name, ListenerTotals>
 
-  for (const eventType of eventTypes) {
-    record[eventType as EventTypes[number]] = defaultValue()
+export function makeListenerCounts<Names extends readonly string[]>(
+  names: Names,
+): ListenerCounts<Names[number]> {
+  const record = {} as ListenerCounts<Names[number]>
+  for (const name of names) {
+    record[name as Names[number]] = { regular: 0, capture: 0 }
   }
   return record
 }
 
-type ListenerTotals = { regular: number; capture: number }
-
-type ListenerCounts<EventType extends string> = Record<
-  EventType,
-  ListenerTotals
->
-
-export function makeListenerCounts<EventTypes extends readonly string[]>(
-  eventTypes: EventTypes,
-): ListenerCounts<(typeof eventTypes)[number]> {
-  return makeEventTypeKeyedRecord(eventTypes, () => ({
-    regular: 0,
-    capture: 0,
-  }))
-}
-
-type ListenerChangeMap<EventType extends string> = Map<
-  EventType,
+type ListenerChangeMap<Name extends string> = Map<
+  Name,
   { regular: boolean; capture: boolean }
 >
 
-function updateListenerChangeMap<EventType extends string>(
-  map: ListenerChangeMap<EventType>,
-  eventType: EventType,
+function updateListenerChangeMap<Name extends string>(
+  map: ListenerChangeMap<Name>,
+  name: Name,
   capture: boolean,
 ): void {
-  const existing = map.get(eventType)
+  const existing = map.get(name)
   if (existing) {
-    if (capture) {
-      existing.capture = true
-    } else {
-      existing.regular = true
-    }
+    if (capture) existing.capture = true
+    else existing.regular = true
   } else {
-    map.set(eventType, {
-      capture: capture,
-      regular: !capture,
-    })
+    map.set(name, { capture, regular: !capture })
   }
 }
 
-/** Given current counts of all listeners, adjust them for a specific node given
- * its old listeners and its new listeners. Return which listener counts have
- * dropped to zero and which listener counts have gone from zero to a positive
- * number. Also include a set of all the new event types.
+/**
+ * Applies one node's listener change to the running totals, and reports which
+ * event types just gained their first listener and which just lost their last.
+ *
+ * Those two sets are what drive `addEventListener`/`removeEventListener`:
+ * everything in between is bookkeeping, because the real listener is already
+ * attached and already fanning out.
  */
 export function adjustCountsAndGetListenerTypesToRemoveAndAdd<
   K extends string,
-  L extends { _type: K; options?: EventOptions },
+  L extends { type: K; options?: EventOptions },
 >(
   counts: Record<K, ListenerTotals>,
   oldListeners: readonly L[],
   newListeners: readonly L[],
 ): {
-  toRemove: Map<K, { regular: boolean; capture: boolean }>
-  toAdd: Map<K, { regular: boolean; capture: boolean }>
-  allNewEvents: Map<K, { regular: boolean; capture: boolean }>
+  toRemove: ListenerChangeMap<K>
+  toAdd: ListenerChangeMap<K>
+  allNewEvents: ListenerChangeMap<K>
 } {
-  // iterate through old and new listeners to calculate the change in listener
-  // counts
   const countDiffs: Partial<Record<K, ListenerTotals>> = {}
-  oldListeners.forEach(listener => {
-    const capture = listener.options && listener.options.capture ? true : false
 
-    const totals = countDiffs[listener._type]
-    const currDiff = capture ? totals?.capture : totals?.regular
+  const bump = (listener: L, by: 1 | -1) => {
+    const capture = listener.options?.capture ? true : false
+    const totals = (countDiffs[listener.type] ??= { regular: 0, capture: 0 })
+    if (capture) totals.capture += by
+    else totals.regular += by
+  }
 
-    const newDiff = currDiff ? currDiff - 1 : -1
-    if (totals) {
-      if (capture) {
-        totals.capture = newDiff
-      } else {
-        totals.regular = newDiff
-      }
-    } else {
-      countDiffs[listener._type] = {
-        regular: capture ? 0 : newDiff,
-        capture: capture ? newDiff : 0,
-      }
-    }
-  })
+  oldListeners.forEach(listener => bump(listener, -1))
 
-  const allNewEvents = new Map<K, { regular: boolean; capture: boolean }>()
-
+  const allNewEvents: ListenerChangeMap<K> = new Map()
   newListeners.forEach(listener => {
-    const capture = listener.options && listener.options.capture ? true : false
-
-    const totals = countDiffs[listener._type]
-    const currDiff = capture ? totals?.capture : totals?.regular
-
-    const newDiff = currDiff ? currDiff + 1 : 1
-    if (totals) {
-      if (capture) {
-        totals.capture = newDiff
-      } else {
-        totals.regular = newDiff
-      }
-    } else {
-      countDiffs[listener._type] = {
-        regular: capture ? 0 : newDiff,
-        capture: capture ? newDiff : 0,
-      }
-    }
-
-    updateListenerChangeMap(allNewEvents, listener._type, capture)
+    bump(listener, 1)
+    updateListenerChangeMap(
+      allNewEvents,
+      listener.type,
+      listener.options?.capture ? true : false,
+    )
   })
 
-  const toAdd = new Map<K, { regular: boolean; capture: boolean }>()
-  const toRemove = new Map<K, { regular: boolean; capture: boolean }>()
+  const toAdd: ListenerChangeMap<K> = new Map()
+  const toRemove: ListenerChangeMap<K> = new Map()
 
-  for (const [k, v] of Object.entries(countDiffs)) {
-    const tpe = k as K
-    const diffTotals = v as ListenerTotals
+  for (const [key, value] of Object.entries(countDiffs)) {
+    const name = key as K
+    const diff = value as ListenerTotals
+    const count = counts[name]
+    count.capture += diff.capture
+    count.regular += diff.regular
 
-    const currCount = counts[tpe]
-    currCount.capture = currCount.capture + diffTotals.capture
-    currCount.regular = currCount.regular + diffTotals.regular
+    for (const capture of [true, false]) {
+      const total = capture ? count.capture : count.regular
+      const delta = capture ? diff.capture : diff.regular
 
-    // if currCount is now zero, and diff is negative, we no longer have any
-    // listeners of that type
-    if (currCount.capture === 0) {
-      if (diffTotals.capture < 0) {
-        updateListenerChangeMap(toRemove, tpe, true)
+      if (total < 0) {
+        throw new Error(
+          'Listener counts out of sync (this indicates a ctrl-fx framework bug)',
+        )
       }
-    } else if (currCount.capture > 0) {
-      if (diffTotals.capture === currCount.capture) {
-        updateListenerChangeMap(toAdd, tpe, true)
+      // Went to zero having lost some: the last handler for this type is gone.
+      if (total === 0 && delta < 0) {
+        updateListenerChangeMap(toRemove, name, capture)
       }
-    } else {
-      throw new Error(
-        'EventListener counts out of sync (this indicates a ctrl-fx framework bug)',
-      )
-    }
-
-    // repeat for regular listeners
-    if (currCount.regular === 0) {
-      if (diffTotals.regular < 0) {
-        updateListenerChangeMap(toRemove, tpe, false)
+      // Everything counted here arrived just now: this type had none before.
+      if (total > 0 && delta === total) {
+        updateListenerChangeMap(toAdd, name, capture)
       }
-    } else if (currCount.regular > 0) {
-      if (diffTotals.regular === currCount.regular) {
-        updateListenerChangeMap(toAdd, tpe, false)
-      }
-    } else {
-      throw new Error(
-        'EventListener counts out of sync (this indicates a ctrl-fx framework bug)',
-      )
     }
   }
 
   return { toRemove, toAdd, allNewEvents }
 }
 
-type ListenerAndNode = {
-  readonly listener:
-    | EventListener<unknown, unknown>
-    | ContainerListener<unknown, unknown>
-  readonly owningNode: InternalElementNode | ComponentNode | ViewNode
-}
+type OwningNode = InternalElementNode | ComponentNode | ViewNode
 
-abstract class EventManagerDelegate {
+type RunEffect = (
+  effect: Effect<unknown, unknown, EventResult>,
+  node: OwningNode,
+  onResult: (result: EventResult) => void,
+) => void
+
+type Registered<L> = { readonly listener: L; readonly owningNode: OwningNode }
+
+/**
+ * What the two delegates share: running a list of listeners against one event,
+ * in order, honouring `stopPropagation` by not running the rest.
+ *
+ * `effectFor` is the only thing they differ in, because an element listener
+ * finds its decoder in one table and a container listener in the other.
+ */
+abstract class EventManagerDelegate<
+  L extends { type: string; options: EventOptions },
+> {
   protected window: RealWindow
+  protected runEffect: RunEffect
 
-  protected runEffect: (
-    effect: Effect<unknown, unknown, EventListenerResult>,
-    node: InternalElementNode | ComponentNode | ViewNode,
-    onResult: (result: EventListenerResult) => void,
-  ) => void
-
-  constructor(
-    window: RealWindow,
-    runEffect: (
-      effect: Effect<unknown, unknown, EventListenerResult>,
-      node: InternalElementNode | ComponentNode | ViewNode,
-      onResult: (result: EventListenerResult) => void,
-    ) => void,
-  ) {
+  constructor(window: RealWindow, runEffect: RunEffect) {
     this.window = window
     this.runEffect = runEffect
   }
 
+  protected abstract effectFor(
+    listener: L,
+    event: RawEvent,
+  ): Effect<unknown, unknown, EventResult>
+
   protected runListeners(
-    ev: RealEvent,
-    listeners: readonly ListenerAndNode[],
+    event: RawEvent,
+    listeners: readonly Registered<L>[],
   ): void {
-    if (listeners.length) {
-      const listener = listeners[0]
-      if (
-        toNativeEventType(listener.listener._type) === ev.type.toLowerCase() &&
-        (ev.eventPhase !== 1 || listener.listener.options.capture)
-      ) {
-        this.runListener(listener, ev, keepGoing => {
-          if (keepGoing) {
-            this.runListeners(ev, listeners.slice(1))
-          } else {
-            return
-          }
-        })
-      } else {
-        this.runListeners(ev, listeners.slice(1))
-      }
-    } else {
+    if (listeners.length === 0) return
+
+    const [first, ...rest] = listeners
+    // Phase 1 is capturing. A non-capturing listener must not run then.
+    const runsInThisPhase =
+      event.eventPhase !== 1 || first.listener.options.capture === true
+
+    if (first.listener.type !== event.type || !runsInThisPhase) {
+      this.runListeners(event, rest)
       return
     }
-  }
 
-  private runListener(
-    listenerAndNode: ListenerAndNode,
-    ev: RealEvent,
-    onComplete: (keepGoing: boolean) => void,
-  ): void {
-    let effect: Effect<unknown, unknown, EventListenerResult>
-
-    const listener = listenerAndNode.listener
-    switch (listener._type) {
-      case 'focus':
-      case 'blur': {
-        effect = listener.effect
-        break
-      }
-
-      case 'change': {
-        let value = ''
-        let checked = false
-        if (ev.target && 'tagName' in ev.target) {
-          switch (ev.target.tagName) {
-            case 'INPUT': {
-              value = ev.target.value
-              checked = ev.target.checked
-              break
-            }
-            case 'SELECT':
-            case 'TEXTAREA': {
-              value = ev.target.value
-              break
-            }
-          }
+    this.runEffect(
+      this.effectFor(first.listener, event),
+      first.owningNode,
+      result => {
+        if (result?.preventDefault) event.preventDefault()
+        if (result?.stopPropagation) {
+          event.stopImmediatePropagation()
+          return
         }
-        const changeData: ChangeData = { value, checked }
-        effect = listener.effect(changeData)
-        break
-      }
-
-      case 'click':
-      case 'dblclick':
-      case 'mouseenter':
-      case 'mouseleave':
-      case 'submit': {
-        effect = listener.effect
-        break
-      }
-
-      case 'mousemove': {
-        assertMouseMoveEvent(ev)
-        const mouseMoveData: MouseMoveData = {
-          clientX: ev.clientX,
-          clientY: ev.clientY,
-          pageX: ev.pageX,
-          pageY: ev.pageY,
-          movementX: ev.movementX,
-          movementY: ev.movementY,
-        }
-        effect = listener.effect(mouseMoveData)
-        break
-      }
-
-      case 'wheel': {
-        assertWheelEvent(ev)
-        const wheelData: WheelData = {
-          deltaX: ev.deltaX,
-          deltaY: ev.deltaY,
-          deltaZ: ev.deltaZ,
-          deltaMode: ev.deltaMode,
-        }
-        effect = listener.effect(wheelData)
-        break
-      }
-
-      case 'scroll':
-      case 'scrollend': {
-        const owningNode = listenerAndNode.owningNode
-        const scrollData: ScrollData =
-          owningNode._type === 'InternalElementNode'
-            ? {
-                scrollTop: owningNode.realNode.scrollTop,
-                scrollLeft: owningNode.realNode.scrollLeft,
-              }
-            : { scrollTop: 0, scrollLeft: 0 }
-        effect = listener.effect(scrollData)
-        break
-      }
-
-      //console.log(ev.target && 'tagName' in ev.target && ev.target.tagName === 'INPUT')
-      case 'textinput': {
-        let textState: TextState
-        if (ev.target && 'tagName' in ev.target) {
-          switch (ev.target.tagName) {
-            case 'INPUT':
-            case 'TEXTAREA': {
-              textState = {
-                value: ev.target.value,
-                selectionStart: ev.target.selectionStart,
-                selectionEnd: ev.target.selectionEnd,
-              }
-              break
-            }
-            case 'DIV': {
-              textState = {
-                value: ev.target.innerText,
-                selectionStart: 0,
-                selectionEnd: 0,
-              }
-              break
-            }
-            default: {
-              textState = {
-                value: '',
-                selectionStart: 0,
-                selectionEnd: 0,
-              }
-            }
-          }
-        } else {
-          textState = {
-            value: '',
-            selectionStart: 0,
-            selectionEnd: 0,
-          }
-        }
-        effect = listener.effect(textState)
-        break
-      }
-
-      case 'touchmove':
-      case 'touchstart':
-      case 'touchend':
-      case 'touchcancel': {
-        assertTouchEvent(ev)
-        const touchData: TouchData[] = []
-        for (let i = 0; i < ev.touches.length; i++) {
-          touchData.push({
-            clientX: ev.touches[i].clientX,
-            clientY: ev.touches[i].clientY,
-            pageX: ev.touches[i].pageX,
-            pageY: ev.touches[i].pageY,
-          })
-        }
-        effect = listener.effect(touchData)
-        break
-      }
-
-      case 'keydown':
-      case 'keyup': {
-        assertKeyEvent(ev)
-        const keyData = {
-          key: ev.key,
-          code: ev.code,
-          shiftKey: ev.shiftKey,
-          ctrlKey: ev.ctrlKey,
-          altKey: ev.altKey,
-          metaKey: ev.metaKey,
-        }
-        effect = listener.effect(keyData)
-        break
-      }
-
-      case 'resize': {
-        const dimensions = {
-          width: this.window.innerWidth,
-          height: this.window.innerHeight,
-        }
-        effect = listener.onChange(dimensions)
-        break
-      }
-
-      case 'popstate': {
-        const loc = internalLocationFromLocation(currentLocation(this.window))
-        // Split from 'locationchange' below so `listener` narrows to
-        // PopStateListener and the second argument typechecks. A synthetic
-        // 'locationchange' has no originating traversal, so it has nothing to
-        // report here.
-        effect = listener.onChange(loc, {
-          hasUAVisualTransition:
-            ev.type === 'popstate' && ev.hasUAVisualTransition === true,
-        })
-        break
-      }
-
-      case 'locationchange': {
-        const loc = internalLocationFromLocation(currentLocation(this.window))
-        effect = listener.onChange(loc)
-        break
-      }
-
-      case 'visibilitychange': {
-        const state = this.window.document.visibilityState
-        effect = listener.onChange(state)
-        break
-      }
-
-      case 'online':
-      case 'offline': {
-        effect = listener.effect
-        break
-      }
-
-      case 'custom': {
-        effect = listener.effect((ev as unknown as CustomEvent).detail)
-        break
-      }
-
-      default:
-        exhaustivenessCheck(listener)
-    }
-
-    this.runEffect(effect, listenerAndNode.owningNode, result => {
-      if (result !== undefined) {
-        if (result.preventDefault) {
-          ev.preventDefault()
-        }
-        if (result.stopPropagation) {
-          ev.stopImmediatePropagation()
-          onComplete(false)
-        } else {
-          onComplete(true)
-        }
-      } else {
-        onComplete(true)
-      }
-    })
-  }
-}
-
-function assertMouseMoveEvent(event: RealEvent): asserts event is RealMouseMoveEvent {
-  if (!('clientX' in event)) {
-    throw new Error('Event is not a mousemove event')
-  }
-}
-
-function assertWheelEvent(event: RealEvent): asserts event is RealWheelEvent {
-  if (!('deltaX' in event)) {
-    throw new Error('Event is not a wheel event')
-  }
-}
-
-function assertTouchEvent(event: RealEvent): asserts event is RealTouchEvent {
-  if (!(event.type.toLowerCase().startsWith('touch') && 'touches' in event)) {
-    throw new Error('Event is not a touch event')
-  }
-}
-
-function assertKeyEvent(event: RealEvent): asserts event is RealKeyboardEvent {
-  if (
-    !(
-      event.type.toLowerCase().startsWith('key') &&
-      'key' in event &&
-      'code' in event
+        this.runListeners(event, rest)
+      },
     )
-  ) {
-    throw new Error('Event is not a key event')
   }
 }
+
+// --- container events -------------------------------------------------------
 
 type ViewOrComponent = ViewNode | ComponentNode
 
-class ContainerEventManagerDelegate extends EventManagerDelegate {
-  private nodeLookupByEvent: Record<ContainerEventType, Set<ViewOrComponent>> =
-    makeEventTypeKeyedRecord(
-      containerEventTypes,
-      () => new Set<ViewOrComponent>(),
-    )
-
-  private eventListeners: Map<
+class ContainerEventManagerDelegate extends EventManagerDelegate<
+  ContainerListener<unknown, unknown>
+> {
+  private nodesByEvent: Record<ContainerEventName, Set<ViewOrComponent>>
+  private listenersByNode = new Map<
     ViewOrComponent,
     readonly ContainerListener<unknown, unknown>[]
-  > = new Map()
+  >()
+  private counts: ListenerCounts<ContainerEventName>
 
-  private windowEventListener = (event: RealEvent) => {
-    this.onEvent(event)
-  }
+  private windowListener = (event: RawEvent) => this.onEvent(event)
+  private windowCaptureListener = (event: RawEvent) => this.onEvent(event)
+  private documentListener = (event: RawEvent) => this.onEvent(event)
+  private documentCaptureListener = (event: RawEvent) => this.onEvent(event)
 
-  private windowCaptureEventListener = (event: RealEvent) => {
-    this.onEvent(event)
-  }
-
-  private documentEventListener = (event: RealEvent) => {
-    this.onEvent(event)
-  }
-
-  private documentCaptureEventListener = (event: RealEvent) => {
-    this.onEvent(event)
-  }
-
-  protected counts: ListenerCounts<ContainerEventType>
-
-  constructor(
-    window: RealWindow,
-    runEffect: (
-      effect: Effect<unknown, unknown, EventListenerResult>,
-      node: InternalElementNode | ComponentNode | ViewNode,
-      onResult: (result: EventListenerResult) => void,
-    ) => void,
-  ) {
+  constructor(window: RealWindow, runEffect: RunEffect) {
     super(window, runEffect)
-    this.counts = makeListenerCounts(containerEventTypes)
+    this.counts = makeListenerCounts(containerEventNames as string[])
+    this.nodesByEvent = {} as Record<ContainerEventName, Set<ViewOrComponent>>
+    for (const name of containerEventNames) {
+      this.nodesByEvent[name] = new Set()
+    }
   }
 
-  private onEvent(event: RealEvent) {
-    const eventType = event.type as ContainerEventType
-
-    const nodeSet = this.nodeLookupByEvent[eventType]
-    if (!nodeSet) {
-      return
+  /**
+   * The payload comes off the target, not the event. `resize` carries no
+   * dimensions and `popstate` carries no location -- the table says which
+   * target the listener is attached to, so the decoder is handed it and reads
+   * what it needs.
+   */
+  protected effectFor(
+    listener: ContainerListener<unknown, unknown>,
+    event: RawEvent,
+  ): Effect<unknown, unknown, EventResult> {
+    const entry = containerDecoders[listener.type]
+    if (entry.decode === null) {
+      return listener.handler as Effect<unknown, unknown, EventResult>
     }
+    const target =
+      entry.target === 'window' ? this.window : this.window.document
+    const payload = (
+      entry.decode as (event: RawEvent, target: unknown) => unknown
+    )(event, target)
+    return (
+      listener.handler as (
+        payload: unknown,
+      ) => Effect<unknown, unknown, EventResult>
+    )(payload)
+  }
 
-    const listenersToRun: ListenerAndNode[] = []
-    for (const node of nodeSet) {
-      const listeners = this.eventListeners.get(node)
-      if (listeners) {
-        listeners.forEach(listener => {
-          if (
-            listener._type === eventType &&
-            (event.eventPhase !== 1 || listener.options.capture)
-          ) {
-            listenersToRun.push({ listener, owningNode: node })
-          }
-        })
+  private onEvent(event: RawEvent): void {
+    const name = event.type as ContainerEventName
+    const nodes = this.nodesByEvent[name]
+    if (!nodes) return
+
+    const toRun: Registered<ContainerListener<unknown, unknown>>[] = []
+    for (const node of nodes) {
+      for (const listener of this.listenersByNode.get(node) ?? []) {
+        if (listener.type === name) {
+          toRun.push({ listener, owningNode: node })
+        }
       }
     }
-    this.runListeners(event, listenersToRun)
+    this.runListeners(event, toRun)
 
-    if (eventType === 'popstate') {
-      this.window.dispatchEvent(new Event('locationchange'))
+    // `locationchange` is ours, not the platform's: nothing fires when the
+    // location changes by traversal, so popstate is republished under a name a
+    // view can listen for without caring how the location changed.
+    if (name === 'popstate') {
+      this.window.dispatchEvent(
+        new Event('locationchange') as unknown as RawEvent,
+      )
+      this.window.dispatchEvent(navigatedEvent('pop') as unknown as RawEvent)
     }
   }
 
@@ -589,316 +290,335 @@ class ContainerEventManagerDelegate extends EventManagerDelegate {
       return
     }
 
-    const existingListeners = this.eventListeners.get(node)
-
-    const passive = node.containerListeners.reduce(
-      (acc, listener) => acc && (listener.options.passive ? true : false),
-      true,
-    )
+    const existing = this.listenersByNode.get(node) ?? []
+    const passive = node.containerListeners.every(l => l.options.passive)
 
     const adjustments = adjustCountsAndGetListenerTypesToRemoveAndAdd(
       this.counts,
-      existingListeners || [],
+      existing,
       node.containerListeners,
     )
 
-    containerEventTypes.forEach(ev => {
-      if (adjustments.allNewEvents.has(ev)) {
-        this.nodeLookupByEvent[ev].add(node)
-      } else {
-        this.nodeLookupByEvent[ev].delete(node)
-      }
-    })
-
-    if (node.containerListeners.length > 0) {
-      this.eventListeners.set(node, [...node.containerListeners])
-    } else {
-      this.eventListeners.delete(node)
+    for (const name of containerEventNames) {
+      if (adjustments.allNewEvents.has(name)) this.nodesByEvent[name].add(node)
+      else this.nodesByEvent[name].delete(node)
     }
 
-    this.processAdjustments(adjustments, passive)
+    this.listenersByNode.set(node, [...node.containerListeners])
+    this.applyAdjustments(adjustments, passive)
   }
 
-  private processAdjustments(
-    adjustments: {
-      toRemove: Map<ContainerEventType, { regular: boolean; capture: boolean }>
-      toAdd: Map<ContainerEventType, { regular: boolean; capture: boolean }>
-    },
-    passive: boolean,
-  ): void {
-    for (const [ev, changes] of adjustments.toAdd) {
-      switch (ev) {
-        case 'resize':
-        case 'popstate':
-        case 'locationchange':
-        case 'online':
-        case 'offline': {
-          if (changes.capture) {
-            this.window.addEventListener(ev, this.windowCaptureEventListener, {
-              capture: true,
-              passive,
-            })
-          }
-          if (changes.regular) {
-            this.window.addEventListener(ev, this.windowEventListener, {
-              capture: false,
-              passive,
-            })
-          }
-          break
-        }
-        case 'keydown':
-        case 'keyup':
-        case 'visibilitychange': {
-          if (changes.capture) {
-            this.window.document.addEventListener(
-              ev,
-              this.documentCaptureEventListener,
-              { capture: true, passive },
-            )
-          }
-          if (changes.regular) {
-            this.window.document.addEventListener(
-              ev,
-              this.documentEventListener,
-              { capture: false, passive },
-            )
-          }
-          break
-        }
-        default: {
-          exhaustivenessCheck(ev)
-        }
-      }
-    }
-  }
-
-  private removeContainerListeners(node: ViewOrComponent): void {
-    const existingListeners = this.eventListeners.get(node)
-    if (!existingListeners) {
-      return
-    }
+  /** Takes a node's listeners off the window and document: for a view or component that has left the tree, whose handlers would otherwise keep running (and, being for a node that is gone, stop the live ones behind them). */
+  removeContainerListeners(node: ViewOrComponent): void {
+    const existing = this.listenersByNode.get(node)
+    if (!existing) return
 
     const adjustments = adjustCountsAndGetListenerTypesToRemoveAndAdd(
       this.counts,
-      existingListeners,
+      existing,
       [],
     )
+    // Nothing is being added, so `passive` cannot matter here.
+    this.applyAdjustments(adjustments, false)
 
-    this.processAdjustments(adjustments, false)
-    // there should be no "adds", so we don't really care about  the value of
-    // passive
+    for (const listener of existing) {
+      this.nodesByEvent[listener.type].delete(node)
+    }
+    this.listenersByNode.delete(node)
+  }
 
-    existingListeners.forEach(listener => {
-      this.nodeLookupByEvent[listener._type].delete(node)
-    })
+  /**
+   * The window or document an event attaches to, or undefined when it attaches
+   * to neither and so is never registered with the DOM at all.
+   */
+  private realTargetFor(
+    name: ContainerEventName,
+  ):
+    | { onWindow: boolean; target: RealWindow | RealWindow['document'] }
+    | undefined {
+    switch (containerDecoders[name].target) {
+      case 'window':
+        return { onWindow: true, target: this.window }
+      case 'document':
+        return { onWindow: false, target: this.window.document }
+      default:
+        return undefined
+    }
+  }
 
-    this.eventListeners.delete(node)
+  /**
+   * Adds and removes the real listeners. Which of window or document to touch
+   * comes from the table's `target`.
+   *
+   * An entry whose target is neither gets no real listener at all, which
+   * covers `mount` -- a lifecycle moment rather than something the platform
+   * fires. That is a rule about the table, not a case for one name, so a
+   * second lifecycle entry needs no change here.
+   */
+  private applyAdjustments(
+    adjustments: {
+      toAdd: ListenerChangeMap<ContainerEventName>
+      toRemove: ListenerChangeMap<ContainerEventName>
+    },
+    passive: boolean,
+  ): void {
+    for (const [name, changes] of adjustments.toAdd) {
+      const realTarget = this.realTargetFor(name)
+      if (!realTarget) continue
+      const { onWindow, target } = realTarget
+      if (changes.capture) {
+        target.addEventListener(
+          name,
+          onWindow ? this.windowCaptureListener : this.documentCaptureListener,
+          { capture: true, passive },
+        )
+      }
+      if (changes.regular) {
+        target.addEventListener(
+          name,
+          onWindow ? this.windowListener : this.documentListener,
+          { capture: false, passive },
+        )
+      }
+    }
+
+    // Removals matter as much as additions: a container listener left on the
+    // window outlives the view that wanted it.
+    for (const [name, changes] of adjustments.toRemove) {
+      const realTarget = this.realTargetFor(name)
+      if (!realTarget) continue
+      const { onWindow, target } = realTarget
+      if (changes.capture) {
+        target.removeEventListener(
+          name,
+          onWindow ? this.windowCaptureListener : this.documentCaptureListener,
+          true,
+        )
+      }
+      if (changes.regular) {
+        target.removeEventListener(
+          name,
+          onWindow ? this.windowListener : this.documentListener,
+          false,
+        )
+      }
+    }
   }
 }
 
-class ElementEventManagerDelegate extends EventManagerDelegate {
-  private listeners: Map<
+// --- element events ---------------------------------------------------------
+
+type KnownListener = Extract<Listener<unknown, unknown>, { kind: 'known' }>
+type CustomListener = Extract<Listener<unknown, unknown>, { kind: 'custom' }>
+
+type ElementRegistration = {
+  counts: ListenerCounts<EventName>
+  listeners: readonly KnownListener[]
+  realListener(event: RawEvent): void
+}
+
+class ElementEventManagerDelegate extends EventManagerDelegate<KnownListener> {
+  private registrations = new Map<InternalElementNode, ElementRegistration>()
+
+  private customHandlers = new Map<
     InternalElementNode,
-    {
-      counts: ListenerCounts<EventType>
-      listeners: readonly Exclude<EventListener<unknown, unknown>, CustomEventListener<unknown, unknown>>[]
-      realListener(event: RealEvent): void
+    Map<
+      string,
+      { listeners: CustomListener[]; realListener: (event: RawEvent) => void }
+    >
+  >()
+
+  /**
+   * One decoder per event type, looked up by name. A `null` entry means the
+   * handler takes no payload and is the effect itself, as is any handler that
+   * is not a function.
+   */
+  protected effectFor(
+    listener: KnownListener,
+    event: RawEvent,
+  ): Effect<unknown, unknown, EventResult> {
+    const decode = decoders[listener.type]
+    if (decode === null || typeof listener.handler !== 'function') {
+      return listener.handler as Effect<unknown, unknown, EventResult>
     }
-  > = new Map()
-
-  private customHandlers: Map<
-    InternalElementNode,
-    Map<string, { listeners: CustomEventListener<unknown, unknown>[]; realListener: (ev: RealEvent) => void }>
-  > = new Map()
-
-  constructor(
-    window: RealWindow,
-    runEffect: (
-      effect: Effect<unknown, unknown, EventListenerResult>,
-      node: InternalElementNode | ComponentNode | ViewNode,
-      onResult: (result: EventListenerResult) => void,
-    ) => void,
-  ) {
-    super(window, runEffect)
+    const payload = (decode as (event: RawEvent) => unknown)(event)
+    return (
+      listener.handler as (
+        payload: unknown,
+      ) => Effect<unknown, unknown, EventResult>
+    )(payload)
   }
 
   setElementListeners(node: InternalElementNode): void {
-    const standardListeners = node.eventListeners.filter(
-      (l): l is Exclude<EventListener<unknown, unknown>, CustomEventListener<unknown, unknown>> =>
-        l._type !== 'custom',
-    )
-    const customListeners = node.eventListeners.filter(
-      (l): l is CustomEventListener<unknown, unknown> => l._type === 'custom',
-    )
+    const known: KnownListener[] = []
+    const custom: CustomListener[] = []
+    for (const listener of node.eventListeners) {
+      switch (listener.kind) {
+        case 'known':
+          known.push(listener)
+          break
+        case 'custom':
+          custom.push(listener)
+          break
+        default:
+          exhaustivenessCheck(listener)
+      }
+    }
 
-    this.updateCustomListeners(node, customListeners)
+    this.updateCustomListeners(node, custom)
 
-    if (standardListeners.length === 0) {
-      this.removeStandardListeners(node)
+    if (known.length === 0) {
+      this.removeKnownListeners(node)
       return
     }
 
-    let listenerInfo = this.listeners.get(node)
-    if (!listenerInfo) {
-      // eslint-disable-next-line @typescript-eslint/no-this-alias
-      const that = this
-
-      listenerInfo = {
-        counts: makeListenerCounts(eventTypes),
+    let registration = this.registrations.get(node)
+    if (!registration) {
+      registration = {
+        counts: makeListenerCounts(eventNames as string[]),
         listeners: [],
-        realListener(event: RealEvent) {
-          const listeners = that.listeners.get(node)?.listeners
-          if (listeners) {
-            that.runListeners(
-              event,
-              listeners.map(listener => ({
-                listener,
-                owningNode: node,
-              })),
-            )
-          }
+        realListener: (event: RawEvent) => {
+          // Read through the map rather than closing over the array: the
+          // listener outlives any particular set of handlers.
+          const current = this.registrations.get(node)?.listeners
+          if (!current) return
+          this.runListeners(
+            event,
+            current.map(listener => ({ listener, owningNode: node })),
+          )
         },
       }
-      this.listeners.set(node, listenerInfo)
+      this.registrations.set(node, registration)
     }
 
-    const passive = standardListeners.reduce(
-      (acc, listener) => acc && (listener.options.passive ? true : false),
-      true,
-    )
-
+    const passive = known.every(l => l.options.passive)
     const adjustments = adjustCountsAndGetListenerTypesToRemoveAndAdd(
-      listenerInfo.counts,
-      listenerInfo.listeners,
-      standardListeners,
+      registration.counts,
+      registration.listeners,
+      known,
     )
+    registration.listeners = [...known]
 
-    listenerInfo.listeners = [...standardListeners]
-
-    for (const [tpe, info] of adjustments.toAdd) {
-      const domType = toNativeEventType(tpe)
-      if (info.regular) {
-        node.realNode.addEventListener(domType, listenerInfo.realListener, {
+    for (const [name, changes] of adjustments.toAdd) {
+      if (changes.regular) {
+        node.realNode.addEventListener(name, registration.realListener, {
           capture: false,
           passive,
         })
       }
-      if (info.capture) {
-        node.realNode.addEventListener(domType, listenerInfo.realListener, {
+      if (changes.capture) {
+        node.realNode.addEventListener(name, registration.realListener, {
           capture: true,
           passive,
         })
       }
     }
 
-    for (const [tpe, info] of adjustments.toRemove) {
-      const domType = toNativeEventType(tpe)
-      if (info.regular) {
-        node.realNode.removeEventListener(domType, listenerInfo.realListener, false)
+    for (const [name, changes] of adjustments.toRemove) {
+      if (changes.regular) {
+        node.realNode.removeEventListener(
+          name,
+          registration.realListener,
+          false,
+        )
       }
-      if (info.capture) {
-        node.realNode.removeEventListener(domType, listenerInfo.realListener, true)
+      if (changes.capture) {
+        node.realNode.removeEventListener(name, registration.realListener, true)
       }
     }
   }
 
+  /**
+   * Custom events are kept apart because their names are not known in advance,
+   * so they cannot be counted in a fixed record -- and because each listener
+   * brings its own decoder rather than looking one up.
+   */
   private updateCustomListeners(
     node: InternalElementNode,
-    customListeners: CustomEventListener<unknown, unknown>[],
+    customListeners: readonly CustomListener[],
   ): void {
-    const existingHandlers = this.customHandlers.get(node) ?? new Map()
+    const handlers = this.customHandlers.get(node) ?? new Map()
 
-    const byName = new Map<string, CustomEventListener<unknown, unknown>[]>()
-    for (const l of customListeners) {
-      const arr = byName.get(l.eventName) ?? []
-      arr.push(l)
-      byName.set(l.eventName, arr)
+    const byName = new Map<string, CustomListener[]>()
+    for (const listener of customListeners) {
+      const existing = byName.get(listener.type) ?? []
+      existing.push(listener)
+      byName.set(listener.type, existing)
     }
 
-    for (const [name, { realListener }] of existingHandlers) {
+    for (const [name, { realListener }] of handlers) {
       if (!byName.has(name)) {
         node.realNode.removeEventListener(name, realListener, false)
-        existingHandlers.delete(name)
+        handlers.delete(name)
       }
     }
 
     for (const [name, listeners] of byName) {
-      const existing = existingHandlers.get(name)
+      const existing = handlers.get(name)
       if (existing) {
         existing.listeners = listeners
-      } else {
-        // eslint-disable-next-line @typescript-eslint/no-this-alias
-        const that = this
-        const info: {
-          listeners: CustomEventListener<unknown, unknown>[]
-          realListener: (ev: RealEvent) => void
-        } = { listeners, realListener: null! }
-        info.realListener = (ev: RealEvent) => {
-          const detail = (ev as unknown as CustomEvent).detail
-          for (const l of info.listeners) {
-            that.runEffect(l.effect(detail), node, result => {
-              if (result?.stopPropagation) ev.stopImmediatePropagation()
-              if (result?.preventDefault) ev.preventDefault()
-            })
-          }
-        }
-        existingHandlers.set(name, info)
-        node.realNode.addEventListener(name, info.realListener, {
-          capture: false,
-          passive: false,
-        })
+        continue
       }
+
+      const info: {
+        listeners: CustomListener[]
+        realListener: (event: RawEvent) => void
+      } = { listeners, realListener: () => {} }
+
+      info.realListener = (event: RawEvent) => {
+        for (const listener of info.listeners) {
+          const payload = listener.decode(event as RawCustomEvent)
+          const effect = (
+            listener.handler as unknown as (
+              payload: unknown,
+            ) => Effect<unknown, unknown, EventResult>
+          )(payload)
+          this.runEffect(effect, node, result => {
+            if (result?.preventDefault) event.preventDefault()
+            if (result?.stopPropagation) event.stopImmediatePropagation()
+          })
+        }
+      }
+
+      handlers.set(name, info)
+      node.realNode.addEventListener(name, info.realListener, {
+        capture: false,
+        passive: false,
+      })
     }
 
-    if (existingHandlers.size > 0) {
-      this.customHandlers.set(node, existingHandlers)
-    } else {
-      this.customHandlers.delete(node)
-    }
+    if (handlers.size > 0) this.customHandlers.set(node, handlers)
+    else this.customHandlers.delete(node)
   }
 
-  private removeStandardListeners(node: InternalElementNode): void {
-    const listenerInfo = this.listeners.get(node)
-    if (!listenerInfo) {
-      return
-    }
+  private removeKnownListeners(node: InternalElementNode): void {
+    const registration = this.registrations.get(node)
+    if (!registration) return
 
-    for (const [eventType, info] of Object.entries(listenerInfo.counts)) {
-      const domType = toNativeEventType(eventType)
-      if (info.regular) {
+    for (const [name, totals] of Object.entries(registration.counts)) {
+      if (totals.regular) {
         node.realNode.removeEventListener(
-          domType,
-          listenerInfo.realListener,
+          name,
+          registration.realListener,
           false,
         )
       }
-      if (info.capture) {
-        node.realNode.removeEventListener(
-          domType,
-          listenerInfo.realListener,
-          true,
-        )
+      if (totals.capture) {
+        node.realNode.removeEventListener(name, registration.realListener, true)
       }
     }
 
-    this.listeners.delete(node)
+    this.registrations.delete(node)
   }
-
 }
+
+// --- the façade -------------------------------------------------------------
 
 export class EventManager {
   private containerDelegate: ContainerEventManagerDelegate
   private elementDelegate: ElementEventManagerDelegate
 
-  constructor(
-    window: RealWindow,
-    runEffect: (
-      effect: Effect<unknown, unknown, EventListenerResult>,
-      node: InternalElementNode | ComponentNode | ViewNode,
-      onResult: (result: EventListenerResult) => void,
-    ) => void,
-  ) {
+  constructor(window: RealWindow, runEffect: RunEffect) {
     this.containerDelegate = new ContainerEventManagerDelegate(
       window,
       runEffect,
@@ -908,6 +628,10 @@ export class EventManager {
 
   setContainerListeners(node: ComponentNode | ViewNode): void {
     this.containerDelegate.setContainerListeners(node)
+  }
+
+  removeContainerListeners(node: ComponentNode | ViewNode): void {
+    this.containerDelegate.removeContainerListeners(node)
   }
 
   setElementListeners(node: InternalElementNode): void {

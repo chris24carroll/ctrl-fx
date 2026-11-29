@@ -24,17 +24,18 @@ export const slugify = customEffect<State, never, string, string, SlugData>(
   },
 )
 
-const { div_, label_, input, p_, code_ } = makeDom<State, never>()
+const { div, label, input, p, code } = makeDom<State, never>()
 const { updateState } = makeEffects<State, never>()
 
 export const view = (state: State) =>
-  div_(
-    label_('Post title'),
-    input(['type', 'text'], ['value', state.title]).onTextInput(
+  div(
+    label('Post title'),
+    input(['type', 'text'], ['value', state.title]).on(
+      'input',
       ({ value: title }) =>
         slugify(title).flatMap(slug => updateState(() => ({ title, slug }))),
     ),
-    p_(code_(state.slug || '—')),
+    p(code(state.slug || '—')),
   )
 
 export const initialState: State = { title: '', slug: '' }

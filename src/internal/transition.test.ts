@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { toComponent } from '..'
-import { component, makeDom, nodeId } from '../dom'
+import { component, makeDom, nodeId, type Div } from '../dom'
 import type { Component } from '../dom/components'
 import { makeEffects, type Effect } from '../effects'
 import { defaultTestConfig, newTestData, type DomNode } from '../testing'
@@ -38,7 +38,7 @@ function bodyText(win: Window): string {
 }
 
 function mount(
-  app: (state: State) => ReturnType<typeof dom.div_>,
+  app: (state: State) => Div<State, never>,
   initial: State,
   mode: ViewTransitionMode = 'manual',
 ) {
@@ -62,7 +62,7 @@ function mount(
     noopStyleRegistry(),
   )
   const dispatch = (effect: Effect<State, never, void>) =>
-    mgr.dispatchEffect(effect as unknown as Effect<unknown, unknown, void>)
+    mgr.runEffect(effect as unknown as Effect<unknown, unknown, void>)
   const state = () => {
     const rootState = mgr.getRootState()
     return rootState._type === 'Ready' ? (rootState.value as State) : undefined
@@ -80,7 +80,8 @@ const cFx = makeEffects<ChildState, ChildEvent>()
 /** Bumps its own state 100ms after mount -- a child update we can land inside the transition window. */
 const tickingChild = component<ChildState, ChildEvent>(
   s =>
-    cDom._(cDom.span_(`tick:${s.tick}`)).onRender(
+    cDom._(cDom.span(`tick:${s.tick}`)).on(
+      'mount',
       cFx
         .scheduleTask(
           cFx.updateState(c => ({ ...c, tick: c.tick + 1 })),
@@ -100,7 +101,7 @@ const plainLabel = (value: string) =>
 
 describe('updateStateWithViewTransition: deferring the commit', () => {
   it('moves the state immediately and the DOM only when the callback runs', () => {
-    const { win, dispatch, state } = mount(s => dom.div_(s.label), {
+    const { win, dispatch, state } = mount(s => dom.div(s.label), {
       label: 'A',
       showExtra: false,
     })
@@ -116,7 +117,7 @@ describe('updateStateWithViewTransition: deferring the commit', () => {
   })
 
   it('commits synchronously when the browser has no startViewTransition', () => {
-    const { win, dispatch } = mount(s => dom.div_(s.label), {
+    const { win, dispatch } = mount(s => dom.div(s.label), {
       label: 'A',
       showExtra: false,
     })
@@ -129,7 +130,7 @@ describe('updateStateWithViewTransition: deferring the commit', () => {
   })
 
   it('commits an ordinary updateState synchronously', () => {
-    const { win, dispatch } = mount(s => dom.div_(s.label), {
+    const { win, dispatch } = mount(s => dom.div(s.label), {
       label: 'A',
       showExtra: false,
     })
@@ -141,7 +142,7 @@ describe('updateStateWithViewTransition: deferring the commit', () => {
 
   it('does not transition the initial mount', () => {
     // No old view to snapshot -- the whole tree would animate in from nothing.
-    const { win } = mount(s => dom.div_(s.label), {
+    const { win } = mount(s => dom.div(s.label), {
       label: 'A',
       showExtra: false,
     })
@@ -157,7 +158,7 @@ describe('updateStateWithViewTransition: coalescing the window', () => {
     const { win, dispatch } = mount(
       s => {
         viewCalls++
-        return dom.div_(s.label)
+        return dom.div(s.label)
       },
       { label: 'A', showExtra: false },
     )
@@ -179,7 +180,7 @@ describe('updateStateWithViewTransition: coalescing the window', () => {
   })
 
   it('starts a fresh transition for an update after the callback has run', () => {
-    const { win, dispatch } = mount(s => dom.div_(s.label), {
+    const { win, dispatch } = mount(s => dom.div(s.label), {
       label: 'A',
       showExtra: false,
     })
@@ -202,14 +203,15 @@ describe('updateStateWithViewTransition: coalescing the window', () => {
   it('fires a newly mounted subtree’s onRender inside the callback, not before', () => {
     let mounts = 0
     const extra = dom.view<unknown>('extra', () =>
-      dom._(dom.span_('extra')).onRender(
+      dom._(dom.span('extra')).on(
+        'mount',
         fx.pure(undefined).map(() => {
           mounts++
         }),
       ),
     )
     const { win, dispatch } = mount(
-      s => dom.div_(s.label, ...(s.showExtra ? [extra(undefined)] : [])),
+      s => dom.div(s.label, ...(s.showExtra ? [extra(undefined)] : [])),
       { label: 'A', showExtra: false },
     )
     expect(mounts).toBe(0)
@@ -226,29 +228,31 @@ describe('updateStateWithViewTransition: coalescing the window', () => {
 })
 
 describe('updateStateWithViewTransition: re-entrancy', () => {
-  it('commits a child component queued during the window, alongside the root', () => {
+  it('commits another component during the window rather than deferring it', () => {
     const { win, dispatch, advanceTime } = mount(
-      s => dom.div_(s.label, dom.componentElem(tickingChild, nodeId('child'))),
+      s => dom.div(s.label, dom.componentElem(tickingChild, nodeId('child'))),
       { label: 'A', showExtra: false },
     )
     expect(bodyText(win)).toBe('Atick:0')
 
     dispatch(label('B'))
     // The child's own setState lands in the same window, under its own path.
+    // It cannot ride on the pending callback -- that commits one path, and a
+    // parent's diff stops at a component whose params are unchanged -- so it
+    // commits now. In a real browser that puts it in the old snapshot, where
+    // it appears rather than animates.
     advanceTime(100)
-    expect(bodyText(win)).toBe('Atick:0')
+    expect(bodyText(win)).toBe('Atick:1')
     expect(win.document.viewTransitionCount).toBe(1)
 
     win.document.flushViewTransitions()
-    // Both paths commit: the root's diff would not have re-rendered the child,
-    // whose params are unchanged.
     expect(bodyText(win)).toBe('Btick:1')
   })
 
-  it('skips a queued path whose component an earlier commit removed', () => {
+  it('survives the pending commit removing a component that updated meanwhile', () => {
     const { win, dispatch, advanceTime } = mount(
       s =>
-        dom.div_(
+        dom.div(
           s.label,
           ...(s.showExtra
             ? [dom.componentElem(tickingChild, nodeId('child'))]
@@ -258,8 +262,8 @@ describe('updateStateWithViewTransition: re-entrancy', () => {
     )
     expect(bodyText(win)).toBe('Atick:0')
 
-    // The root update removes the child; the child queues itself in the same
-    // window. The root commits first and unregisters it.
+    // The root update removes the child, and the child updates itself in the
+    // same window. The root's commit then unregisters it.
     dispatch(
       fx.updateStateWithViewTransition(s => ({
         ...s,
@@ -281,7 +285,7 @@ describe('updateStateWithViewTransition: re-entrancy', () => {
       const { win, dispatch } = mount(
         s => {
           if (s.label === 'boom') throw new Error('render exploded')
-          return dom.div_(s.label)
+          return dom.div(s.label)
         },
         { label: 'A', showExtra: false },
       )
@@ -301,10 +305,114 @@ describe('updateStateWithViewTransition: re-entrancy', () => {
   })
 })
 
+describe('afterCommit', () => {
+  /** Records the rendered text at the moment the effect runs. */
+  function probe() {
+    const seen: string[] = []
+    let win: Window | undefined
+    return {
+      seen,
+      attach: (w: Window) => {
+        win = w
+      },
+      effect: fx.pure(undefined).map(() => {
+        seen.push(win ? bodyText(win) : '')
+      }),
+    }
+  }
+
+  it('runs after the commit a view transition is waiting on', () => {
+    const p = probe()
+    const { win, dispatch } = mount(s => dom.div(s.label), {
+      label: 'A',
+      showExtra: false,
+    })
+    p.attach(win)
+
+    dispatch(label('B').and(fx.afterCommit(p.effect)))
+    expect(p.seen).toEqual([])
+
+    win.document.flushViewTransitions()
+    expect(p.seen).toEqual(['B'])
+  })
+
+  it('is what an unwrapped effect in the same chain does not do', () => {
+    // The contrast afterCommit exists for: sequenced normally, the effect runs
+    // in the window where the state has moved and the DOM has not.
+    const p = probe()
+    const { win, dispatch } = mount(s => dom.div(s.label), {
+      label: 'A',
+      showExtra: false,
+    })
+    p.attach(win)
+
+    dispatch(label('B').and(p.effect))
+    expect(p.seen).toEqual(['A'])
+  })
+
+  it('runs immediately after an ordinary updateState, which commits inline', () => {
+    const p = probe()
+    const { win, dispatch } = mount(s => dom.div(s.label), {
+      label: 'A',
+      showExtra: false,
+    })
+    p.attach(win)
+
+    dispatch(plainLabel('B').and(fx.afterCommit(p.effect)))
+    expect(p.seen).toEqual(['B'])
+  })
+
+  it('runs immediately when no state changed at all', () => {
+    // Nothing is pending, so there is no commit to wait for and queueing would
+    // strand the effect until some unrelated commit picked it up.
+    const p = probe()
+    const { win, dispatch } = mount(s => dom.div(s.label), {
+      label: 'A',
+      showExtra: false,
+    })
+    p.attach(win)
+
+    dispatch(fx.afterCommit(p.effect))
+    expect(p.seen).toEqual(['A'])
+  })
+
+  it('joins the commit it is raised from inside', () => {
+    // Raised from an onRender effect, which runs during a commit, so the DOM
+    // for that pass is built but the commit has not returned.
+    const p = probe()
+    const extra = dom.view<unknown>('extra', () =>
+      dom._(dom.span('extra')).on('mount', fx.afterCommit(p.effect)),
+    )
+    const { win, dispatch } = mount(
+      s => dom.div(s.label, ...(s.showExtra ? [extra(undefined)] : [])),
+      { label: 'A', showExtra: false },
+    )
+    p.attach(win)
+
+    dispatch(fx.updateState(s => ({ ...s, showExtra: true })))
+    expect(p.seen).toEqual(['Aextra'])
+  })
+
+  it('still runs when the transition callback is never reached', () => {
+    // 'sync' mode is the testing default: the commit happens inline, so there
+    // is no deferred callback for a queued effect to ride on.
+    const p = probe()
+    const { win, dispatch } = mount(
+      s => dom.div(s.label),
+      { label: 'A', showExtra: false },
+      'sync',
+    )
+    p.attach(win)
+
+    dispatch(label('B').and(fx.afterCommit(p.effect)))
+    expect(p.seen).toEqual(['B'])
+  })
+})
+
 describe('updateStateWithViewTransition: the synchronous testing default', () => {
   it("commits immediately in 'sync' mode, so app tests need not know", () => {
     const { win, dispatch } = mount(
-      s => dom.div_(s.label),
+      s => dom.div(s.label),
       { label: 'A', showExtra: false },
       'sync',
     )

@@ -38,7 +38,7 @@ type State = {
 
 // --- DOM and effects ---
 
-const { div, div_, ul_, li_, button_, span, input } = makeDom<State, never>()
+const { div, ul, li, button, span, input } = makeDom<State, never>()
 const { updateState, noop } = makeEffects<State, never>()
 
 // --- DB helpers ---
@@ -85,15 +85,15 @@ function removeTodo(id: number) {
 // --- Views ---
 
 function todoView(item: TodoItem) {
-  return li_(
-    button_(item.done ? '☑' : '☐').onClick(toggleDone(item)),
+  return li(
+    button(item.done ? '☑' : '☐').on('click', toggleDone(item)),
     span([
       'style',
       item.done
         ? 'text-decoration: line-through; opacity: 0.5; cursor: pointer'
         : 'cursor: pointer',
-    ])(item.text).onClick(toggleDone(item)),
-    button_('✕').onClick(removeTodo(item.id)),
+    ])(item.text).on('click', toggleDone(item)),
+    button('✕').on('click', removeTodo(item.id)),
   )
 }
 
@@ -101,15 +101,15 @@ const application = (state: State) => {
   const text = state.input.trim()
   const addCurrent = text ? addTodo(text) : noop()
 
-  return div_(
+  return div(
     div(['style', 'display: flex; gap: 0.75rem; margin-bottom: 1.25rem'])(
       input(['type', 'text'], ['placeholder', 'New todo...'])
         .prop('value', state.input)
-        .onTextInput(ts => updateState(s => ({ ...s, input: ts.value })))
-        .onKeyDown(k => (k.key === 'Enter' ? addCurrent : noop())),
-      button_('Add').onClick(addCurrent),
+        .on('input', ts => updateState(s => ({ ...s, input: ts.value })))
+        .on('keydown', k => (k.key === 'Enter' ? addCurrent : noop())),
+      button('Add').on('click', addCurrent),
     ),
-    ul_(...state.todos.map(todoView)),
+    ul(...state.todos.map(todoView)),
   )
 }
 
